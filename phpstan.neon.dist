@@ -1,3 +1,7 @@
+includes:
+    # Prozesse startet nur CommonToolkit\Helper\Shell (Zeitgrenze, Abbruch des Prozessbaums)
+    - vendor/dschuppelius/php-common-toolkit/phpstan-rules.neon
+
 parameters:
     level: 8
     phpVersion:
@@ -8,3 +12,8 @@ parameters:
         - tests
     tmpDir: var/phpstan
     reportUnmatchedIgnoredErrors: true
+    ignoreErrors:
+        # Tests starten Hilfsprozesse bewusst direkt (Proben mit pdfdetach/qpdf am erzeugten PDF).
+        -
+            identifier: commonToolkit.processCall
+            path: tests/*
