@@ -27,7 +27,7 @@ use ERRORToolkit\Traits\ErrorLog;
  * Ergänzt eine vorhandene, fremd erzeugte XML-Rechnung (UBL Invoice, UBL
  * CreditNote, CII) um rechnungsbegründende Unterlagen (BG-24).
  *
- * Anders als Parser → Document → Generator bleibt jeder Knoten des Originals
+ * Anders als Parser -> Document -> Generator bleibt jeder Knoten des Originals
  * erhalten: unbekannte Erweiterungen, Kommentare, Verarbeitungsanweisungen,
  * Namensraum-Präfixe und Leerraum. Hinzu kommen nur die neuen Elemente an der
  * Stelle, die UBL 2.1 bzw. CII D16B vorschreibt, gebaut wie im Generator

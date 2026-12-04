@@ -91,7 +91,7 @@ trait XRechnungDocuments {
      * XRechnung mit Leistungsnachweis: Rechnungszeitraum (BG-14), Objektkennung
      * (BT-18), zwei eingebettete Unterlagen und ein Link (BG-24), Positionen mit
      * Zeitraum (BG-26) und Ticketnummer (BT-128) sowie ein Rabatt, damit die
-     * CII-Folge Steuer → Zeitraum → Rabatt geprüft wird.
+     * CII-Folge Steuer -> Zeitraum -> Rabatt geprüft wird.
      */
     private function supportingDocumentXRechnung(bool $creditNote = false): Document {
         $euro = CurrencyCode::Euro;
