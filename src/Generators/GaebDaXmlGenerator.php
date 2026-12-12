@@ -1115,7 +1115,7 @@ final class GaebDaXmlGenerator {
 
         $body = $dom->createElement('ECBody');
         foreach ($costing?->getElements() ?? [] as $element) {
-            $body->appendChild($this->costElement($dom, $element, $costing?->hasFullElementNumbers() ?? true));
+            $body->appendChild($this->costElement($dom, $element, $costing->hasFullElementNumbers()));
         }
         $el->appendChild($body);
 
