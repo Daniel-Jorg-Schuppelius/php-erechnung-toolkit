@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "82af9ac1a48bc8c265949ffd972f5b51",
+    "content-hash": "ac6e06ecc07b0d655859f43a7e944ccd",
     "packages": [
         {
             "name": "dschuppelius/php-common-toolkit",
@@ -516,16 +516,16 @@
     "packages-dev": [
         {
             "name": "daniel-jorg-schuppelius/php-pdf-toolkit",
-            "version": "v0.34.3",
+            "version": "v0.35.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/Daniel-Jorg-Schuppelius/php-pdf-toolkit.git",
-                "reference": "081319855c88685f56f523b8951b7d2a7534b422"
+                "reference": "2535d827bcaf08a28ff6a97af904f5beb6263171"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/Daniel-Jorg-Schuppelius/php-pdf-toolkit/zipball/081319855c88685f56f523b8951b7d2a7534b422",
-                "reference": "081319855c88685f56f523b8951b7d2a7534b422",
+                "url": "https://api.github.com/repos/Daniel-Jorg-Schuppelius/php-pdf-toolkit/zipball/2535d827bcaf08a28ff6a97af904f5beb6263171",
+                "reference": "2535d827bcaf08a28ff6a97af904f5beb6263171",
                 "shasum": ""
             },
             "require": {
@@ -570,7 +570,7 @@
                 "issues": "https://github.com/Daniel-Jorg-Schuppelius/php-pdf-toolkit/issues",
                 "source": "https://github.com/Daniel-Jorg-Schuppelius/php-pdf-toolkit"
             },
-            "time": "2026-12-10T13:06:31+00:00"
+            "time": "2026-12-12T20:39:20+00:00"
         },
         {
             "name": "dompdf/dompdf",
