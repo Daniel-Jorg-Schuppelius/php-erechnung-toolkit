@@ -33,7 +33,8 @@ final class OrderResponseLine {
         private ?string $sellersItemId = null,
         private ?string $buyersItemId = null,
         private ?DateTimeImmutable $deliveryDate = null,
-        private ?string $note = null
+        private ?string $note = null,
+        private ?float $baseQuantity = null
     ) {
         $this->assignUnitCode($unitCode);
     }
@@ -50,8 +51,14 @@ final class OrderResponseLine {
         return $this->itemName;
     }
 
+    /** Price for {@see getBaseQuantity()} units, not for a single one. */
     public function getUnitPrice(): ?Money {
         return $this->unitPrice;
+    }
+
+    /** Quantity the unit price refers to (e.g. 100 = price per 100 units); null means 1. */
+    public function getBaseQuantity(): ?float {
+        return $this->baseQuantity;
     }
 
     public function getSellersItemId(): ?string {
