@@ -12,8 +12,9 @@ declare(strict_types=1);
 
 namespace ERechnungToolkit\Generators;
 
-use ERechnungToolkit\Entities\Gaeb\{GaebBoq, GaebParty};
-use ERechnungToolkit\Enums\{GaebFormat, GaebPhase};
+use ERechnungToolkit\Entities\Gaeb\{GaebBoq, GaebItem, GaebParty};
+use ERechnungToolkit\Enums\{GaebFormat, GaebItemType, GaebPhase};
+use ERechnungToolkit\Helper\Gaeb\{GaebCharset, GaebOrdinals};
 use InvalidArgumentException;
 
 /**
@@ -27,6 +28,12 @@ use InvalidArgumentException;
  *
  * The other direction is safe: a document read from GAEB 90 or 2000 carries
  * less, so writing it as DA XML loses nothing.
+ *
+ * What cannot be lost without damage is refused instead: an ordinal number that
+ * does not fit would point at another item once it is cut.
+ *
+ * The content is what goes into the file, in the code page of its family -
+ * GAEB 90 and DA11 in 850, GAEB 2000 in Windows-1252, DA XML in UTF-8.
  */
 final class GaebWriter {
     public function __construct(
@@ -37,8 +44,11 @@ final class GaebWriter {
     ) {}
 
     /**
+     * @param  string|null     $date       date of the file (ISO); GAEB 90 and DA11 have no field for it
      * @param  GaebParty|null  $contractor bidder, mandatory in X84/X86/X87
      * @return array{content: string, losses: list<string>}
+     *
+     * @throws InvalidArgumentException If the format cannot be written or the ordinal numbers do not fit into it
      */
     public function write(
         GaebBoq $boq,
@@ -52,14 +62,14 @@ final class GaebWriter {
             throw new InvalidArgumentException("Writing {$format->value} is not supported yet.");
         }
 
-        return match ($format) {
+        $result = match ($format) {
             GaebFormat::DaXml => [
                 'content' => $this->xml->generate($boq, $phase, $boq->getCurrency()->value, $date, 'php-erechnung-toolkit', null, null, $contractor, $client),
                 'losses' => $this->lossesForDaXml($boq),
             ],
             GaebFormat::Gaeb2000 => [
-                'content' => $this->gaeb2000->generate($boq, $phase),
-                'losses' => $this->lossesForKeywordFormat($boq),
+                'content' => $this->gaeb2000->generate($boq, $phase, null, $date),
+                'losses' => array_merge($this->lossesForKeywordFormat($boq, $phase), $this->gaeb2000->getLosses()),
             ],
             // Die DA11 trägt ausschließlich die Mengenermittlung - Texte,
             // Mengen und Preise des Verzeichnisses haben dort keinen Platz.
@@ -69,9 +79,12 @@ final class GaebWriter {
             ],
             default => [
                 'content' => $this->gaeb90->generate($boq, $phase),
-                'losses' => $this->lossesForGrid($boq),
+                'losses' => array_merge($this->lossesForGrid($boq, $phase), $this->gaeb90->getLosses()),
             ],
         };
+        $result['content'] = GaebCharset::encode($result['content'], $format);
+
+        return $result;
     }
 
     /**
@@ -148,9 +161,10 @@ final class GaebWriter {
      * keep their line breaks, the ordinal number is not capped at nine digits -
      * but the additions of DA XML have no place there either.
      *
+     * @param  GaebPhase|null  $phase  phase to be written; null names what any of them would lose
      * @return list<string>
      */
-    public function lossesForKeywordFormat(GaebBoq $boq): array {
+    public function lossesForKeywordFormat(GaebBoq $boq, ?GaebPhase $phase = null): array {
         $complements = 0;
         $assignments = 0;
         $splits = 0;
@@ -171,7 +185,7 @@ final class GaebWriter {
             }
         }
 
-        $losses = [];
+        $losses = $this->ordinalLosses($boq, 'GAEB 2000', 14, static fn (GaebBoq $boq): array => Gaeb2000Generator::layout($boq)->getShortened());
         if ($complements > 0) {
             $losses[] = "{$complements} Positionen tragen Textergänzungen, die GAEB 2000 nicht kennt.";
         }
@@ -184,18 +198,27 @@ final class GaebWriter {
         if ($shares > 0) {
             $losses[] = "{$shares} Positionen tragen aufgegliederte Einheitspreise; die Anteile entfallen.";
         }
+        if ($phase?->carriesTexts() === false) {
+            return $losses;
+        }
 
-        return $losses;
+        return array_merge($losses, $this->countedLosses($boq, [
+            '%d Bedarfspositionen mit Gesamtbetrag stehen als Normalpositionen in der Datei.' => static fn (GaebItem $item): bool => $item->getProvisionKind() === 'WithTotal',
+            '%d Stundenlohnpositionen stehen als Normalpositionen in der Datei.' => static fn (GaebItem $item): bool => $item->isHourlyItem(),
+            '%d Zuschlagspositionen stehen als Positionen mit festem Betrag in der Datei; Satz und Bezug entfallen.' => static fn (GaebItem $item): bool => $item->getType() === GaebItemType::Markup,
+            '%d Nachtragspositionen verlieren Nummer und Status.' => static fn (GaebItem $item): bool => $item->getChangeOrderNo() !== null,
+        ]), $this->commonLosses($boq));
     }
 
     /**
      * What GAEB 90 cannot carry. Each entry names the cause and how often it
      * occurs, so the finding can be acted on instead of merely noted.
      *
+     * @param  GaebPhase|null  $phase  phase to be written; null names what any of them would lose
      * @return list<string>
      */
-    public function lossesForGrid(GaebBoq $boq): array {
-        $longOrdinals = 0;
+    public function lossesForGrid(GaebBoq $boq, ?GaebPhase $phase = null): array {
+        $ordinals = new GaebOrdinals($boq);
         $alphanumeric = 0;
         $complements = 0;
         $shares = 0;
@@ -205,11 +228,9 @@ final class GaebWriter {
         $notes = 0;
 
         foreach ($boq->getItems() as $item) {
-            $reference = str_replace('.', '', $item->getReference());
-            if (strlen($reference) > 9) {
-                $longOrdinals++;
-            }
-            if (preg_match('/[^0-9]/', $reference) === 1) {
+            // Der Index darf ein Buchstabe sein, die Stufen davor nicht.
+            $parts = $ordinals->parts($item);
+            if (GaebOrdinals::hasOrdinal($item) && preg_match('/[^0-9]/', implode('', $parts['groups']) . $parts['item']) === 1) {
                 $alphanumeric++;
             }
             if ($item->getTextComplements() !== []) {
@@ -232,10 +253,7 @@ final class GaebWriter {
             }
         }
 
-        $losses = [];
-        if ($longOrdinals > 0) {
-            $losses[] = "{$longOrdinals} Ordnungszahlen sind länger als die 9 Stellen von GAEB 90 und werden gekürzt.";
-        }
+        $losses = $this->ordinalLosses($boq, 'GAEB 90', 9, static fn (GaebBoq $boq): array => Gaeb90Generator::layout($boq)->getShortened());
         if ($alphanumeric > 0) {
             $losses[] = "{$alphanumeric} Ordnungszahlen enthalten Buchstaben; GAEB 90 sieht dafür nur den Index vor.";
         }
@@ -260,7 +278,67 @@ final class GaebWriter {
         if ($boq->getCatalogs() !== []) {
             $losses[] = 'Die Katalogdefinitionen des Kopfes entfallen.';
         }
+        if ($phase?->carriesTexts() === false) {
+            return $losses;
+        }
+
+        return array_merge($losses, $this->countedLosses($boq, [
+            '%d Zuschlagspositionen nennen Satz und Grundlage, aber nicht, für welche Positionen sie gelten.' => static fn (GaebItem $item): bool => $item->getType() === GaebItemType::Markup,
+            '%d Wahlpositionen verlieren das Kennzeichen Stundenlohn.' => static fn (GaebItem $item): bool => $item->isHourlyItem()
+                && ($item->getAlternativeNo() !== null || $item->getType() === GaebItemType::Base || $item->getType() === GaebItemType::Alternative),
+        ]), $this->commonLosses($boq));
+    }
+
+    /**
+     * Additions neither of the two older families has a place for.
+     *
+     * @return list<string>
+     */
+    private function commonLosses(GaebBoq $boq): array {
+        $losses = $this->countedLosses($boq, [
+            '%d Positionen tragen Unterbeschreibungen, die entfallen.' => static fn (GaebItem $item): bool => $item->getSubDescriptions() !== [],
+            '%d Positionen fragen die Menge beim Bieter an; das Kennzeichen entfällt.' => static fn (GaebItem $item): bool => $item->hasFreeQuantity(),
+            '%d entfallene Positionen stehen ohne dieses Kennzeichen in der Datei.' => static fn (GaebItem $item): bool => $item->isNotApplicable(),
+            '%d Positionen tragen einen Nachlass, der entfällt.' => static fn (GaebItem $item): bool => $item->getDiscountPercent() !== null,
+            '%d Bieterkommentare entfallen.' => static fn (GaebItem $item): bool => $item->getBidderComment() !== null,
+        ]);
+        if ($boq->getPreamble() !== []) {
+            $losses[] = 'Die Vorbemerkungen vor dem Leistungsverzeichnis entfallen.';
+        }
 
         return $losses;
+    }
+
+    /**
+     * @param  array<string, callable(GaebItem): bool>  $kinds  message with a place for the number, and what it counts
+     * @return list<string>
+     */
+    private function countedLosses(GaebBoq $boq, array $kinds): array {
+        $losses = [];
+        foreach ($kinds as $message => $applies) {
+            $count = count(array_filter($boq->getItems(), $applies));
+            if ($count > 0) {
+                $losses[] = sprintf($message, $count);
+            }
+        }
+
+        return $losses;
+    }
+
+    /**
+     * Ordinal numbers that only fit without their leading zeros - or not at
+     * all, in which case the writer refuses the document.
+     *
+     * @param  callable(GaebBoq): list<string>  $shortened
+     * @return list<string>
+     */
+    private function ordinalLosses(GaebBoq $boq, string $format, int $places, callable $shortened): array {
+        try {
+            $count = count($shortened($boq));
+        } catch (InvalidArgumentException $e) {
+            return [$e->getMessage()];
+        }
+
+        return $count === 0 ? [] : ["{$count} Ordnungszahlen sind länger als die {$places} Stellen von {$format} und stehen ohne führende Nullen in der Datei."];
     }
 }

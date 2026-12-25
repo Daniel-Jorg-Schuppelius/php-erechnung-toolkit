@@ -14,7 +14,7 @@ namespace ERechnungToolkit\Parsers;
 
 use ERechnungToolkit\Entities\Gaeb\{GaebBoq, GaebOrder};
 use ERechnungToolkit\Enums\GaebFormat;
-use ERechnungToolkit\Helper\Gaeb\GaebFormatDetector;
+use ERechnungToolkit\Helper\Gaeb\{GaebCharset, GaebFormatDetector};
 use InvalidArgumentException;
 
 /**
@@ -91,8 +91,6 @@ final class GaebReader {
             return $raw;
         }
 
-        $from = $format === GaebFormat::Gaeb2000 ? 'CP1252' : 'CP850';
-
-        return mb_convert_encoding($raw, 'UTF-8', $from);
+        return GaebCharset::decode($raw, $format);
     }
 }
