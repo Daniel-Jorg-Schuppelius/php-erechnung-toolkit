@@ -30,6 +30,9 @@ final class BmecatArticle {
     /** MIME_PURPOSE-Werte, die als Datenblatt gelten. */
     public const DATASHEET_PURPOSES = ['data_sheet', 'safety_data_sheet', 'datasheet'];
 
+    /** Wert des Attributs `mode`, der einen ausgelisteten Artikel kennzeichnet. */
+    public const MODE_DELETE = 'delete';
+
     /** @var list<BmecatPrice> */
     private array $prices = [];
 
@@ -45,8 +48,19 @@ final class BmecatArticle {
         private readonly ?string $manufacturerName = null,
         private readonly ?string $classificationSystem = null,
         private readonly ?string $classificationGroupId = null,
-        private readonly ?string $orderUnit = null
+        private readonly ?string $orderUnit = null,
+        private readonly ?string $mode = null
     ) {}
+
+    /** Übertragungsmodus in Kleinschreibung ("new", "update", "delete"), null ohne Angabe. */
+    public function getMode(): ?string {
+        return $this->mode;
+    }
+
+    /** Hat der Lieferant den Artikel ausgelistet (`mode="delete"`)? */
+    public function isDeleted(): bool {
+        return $this->mode === self::MODE_DELETE;
+    }
 
     /** Lieferanten-Artikelnummer (SUPPLIER_AID bzw. SUPPLIER_PID). */
     public function getArticleNumber(): string {
@@ -119,20 +133,43 @@ final class BmecatArticle {
      * Basispreis: das erste Preiselement mit deutbarem Betrag (unabhängig von
      * der Staffel-Untergrenze — bei üblichen Katalogen steht der Basispreis
      * mit Untergrenze ≤ 1 an erster Stelle).
+     *
+     * Trägt ein Artikel mehrere Preisarten, entscheidet ohne Angabe die
+     * Reihenfolge der Datei - auch für einen Listenpreis mit Umsatzsteuer. Wer
+     * den Einkaufspreis braucht, nennt die Preisarten in der gewünschten
+     * Rangfolge; null heißt dann, dass keine davon vorkommt.
+     *
+     * @param  list<string>  $priceTypes  z. B. ['net_customer', 'net_list']
      */
-    public function getPrice(): ?BmecatPrice {
-        foreach ($this->prices as $price) {
-            if ($price->getAmount() !== null) {
-                return $price;
+    public function getPrice(array $priceTypes = []): ?BmecatPrice {
+        foreach ($priceTypes === [] ? [null] : $priceTypes as $type) {
+            $first = null;
+            foreach ($this->prices as $price) {
+                if ($price->getAmount() === null || ($type !== null && $price->getPriceType() !== $type)) {
+                    continue;
+                }
+                if ($type === null || !$price->isScalePrice()) {
+                    return $price;
+                }
+                $first ??= $price;
+            }
+            if ($first !== null) {
+                return $first;
             }
         }
 
         return null;
     }
 
-    /** @return list<BmecatPrice> nur echte Mengenstaffeln (Betrag vorhanden, Untergrenze > 1) */
-    public function getScalePrices(): array {
-        return array_values(array_filter($this->prices, static fn (BmecatPrice $price): bool => $price->isScalePrice()));
+    /**
+     * @param  string|null  $priceType  nur Staffeln dieser Preisart; null = alle
+     * @return list<BmecatPrice> nur echte Mengenstaffeln (Betrag vorhanden, Untergrenze > 1)
+     */
+    public function getScalePrices(?string $priceType = null): array {
+        return array_values(array_filter(
+            $this->prices,
+            static fn (BmecatPrice $price): bool => $price->isScalePrice() && ($priceType === null || $price->getPriceType() === $priceType)
+        ));
     }
 
     public function addMime(BmecatMime $mime): void {

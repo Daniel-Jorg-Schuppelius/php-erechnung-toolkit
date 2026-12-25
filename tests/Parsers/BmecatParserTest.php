@@ -13,6 +13,7 @@ declare(strict_types=1);
 namespace Tests\Parsers;
 
 use CommonToolkit\Enums\CurrencyCode;
+use ERechnungToolkit\Entities\Bmecat\BmecatArticle;
 use ERechnungToolkit\Enums\{BmecatVersion, UnitCode};
 use ERechnungToolkit\Parsers\BmecatParser;
 use InvalidArgumentException;
@@ -251,6 +252,146 @@ XML;
         self::assertSame('1.8000', $scales[0]->getAmount()?->getAmount());
         self::assertSame(100.0, $scales[1]->getLowerBound());
         self::assertSame('1.5000', $scales[1]->getAmount()?->getAmount());
+    }
+
+    /** Ein Artikel mit Bestelldaten und Preisen, dazu der Transaktionsname. */
+    private function bmecatArticle(string $orderDetails, string $prices, string $transaction = 'T_NEW_CATALOG', string $header = ''): string {
+        return <<<XML
+<?xml version="1.0" encoding="UTF-8"?>
+<BMECAT version="1.2">
+  <HEADER><CATALOG><CURRENCY>EUR</CURRENCY>{$header}</CATALOG></HEADER>
+  <{$transaction}>
+    <ARTICLE>
+      <SUPPLIER_AID>PQ-1</SUPPLIER_AID>
+      {$orderDetails}
+      <ARTICLE_PRICE_DETAILS>{$prices}</ARTICLE_PRICE_DETAILS>
+    </ARTICLE>
+  </{$transaction}>
+</BMECAT>
+XML;
+    }
+
+    public function test_price_quantity_makes_the_unit_price(): void {
+        // 45,00 je 100: der Betrag allein wäre hundertfach zu hoch.
+        $catalog = $this->parser->parse($this->bmecatArticle(
+            '<ARTICLE_ORDER_DETAILS><ORDER_UNIT>C62</ORDER_UNIT><PRICE_QUANTITY>100</PRICE_QUANTITY></ARTICLE_ORDER_DETAILS>',
+            '<ARTICLE_PRICE><PRICE_AMOUNT>45.00</PRICE_AMOUNT></ARTICLE_PRICE>'
+        ));
+
+        $price = $catalog->getArticles()[0]->getPrice();
+        self::assertNotNull($price);
+        self::assertSame('45.0000', $price->getAmount()?->getAmount());
+        self::assertSame('100', $price->getPriceQuantity());
+        self::assertSame('45.0000', $price->getFinalAmount()?->getAmount());
+        self::assertSame('0.450000', $price->getUnitPrice()?->getAmount());
+        self::assertSame([], $catalog->getWarnings());
+    }
+
+    public function test_price_factor_is_multiplied_and_defaults_to_the_catalog(): void {
+        $prices = '<ARTICLE_PRICE price_type="net_list"><PRICE_AMOUNT>10.00</PRICE_AMOUNT><PRICE_FACTOR>0.6</PRICE_FACTOR></ARTICLE_PRICE>'
+            . '<ARTICLE_PRICE price_type="net_customer"><PRICE_AMOUNT>10.00</PRICE_AMOUNT></ARTICLE_PRICE>';
+        $details = '<ARTICLE_ORDER_DETAILS><PRICE_QUANTITY>50</PRICE_QUANTITY></ARTICLE_ORDER_DETAILS>';
+
+        [$own, $inherited] = $this->parser->parse($this->bmecatArticle($details, $prices, header: '<PRICE_FACTOR>.8</PRICE_FACTOR>'))
+            ->getArticles()[0]->getPrices();
+
+        self::assertSame('0.6', $own->getPriceFactor());
+        self::assertSame('6.0000', $own->getFinalAmount()?->getAmount());
+        self::assertSame('0.120000', $own->getUnitPrice()?->getAmount());
+        self::assertSame('0.8', $inherited->getPriceFactor());
+        self::assertSame('0.1600', $inherited->getUnitPrice(4)?->getAmount());
+    }
+
+    public function test_price_without_details_applies_to_one_unit(): void {
+        $price = $this->parser->parse($this->bmecat12())->getArticles()[0]->getPrice();
+
+        self::assertNotNull($price);
+        self::assertSame('1', $price->getPriceQuantity());
+        self::assertSame('1', $price->getPriceFactor());
+        self::assertSame('1.250000', $price->getUnitPrice()?->getAmount());
+    }
+
+    public function test_price_update_without_order_details_leaves_the_quantity_open(): void {
+        // T_UPDATE_PRICES kennt keine Bestelldaten; es gilt die Menge der
+        // früheren Übertragung, nicht 1.
+        $price = $this->parser->parse($this->bmecatArticle('', '<ARTICLE_PRICE><PRICE_AMOUNT>45.00</PRICE_AMOUNT></ARTICLE_PRICE>', 'T_UPDATE_PRICES'))
+            ->getArticles()[0]->getPrice();
+
+        self::assertNotNull($price);
+        self::assertNull($price->getPriceQuantity());
+        self::assertNull($price->getUnitPrice());
+        self::assertSame('45.0000', $price->getFinalAmount()?->getAmount());
+    }
+
+    public function test_unreadable_price_details_are_reported(): void {
+        $catalog = $this->parser->parse($this->bmecatArticle(
+            '<ARTICLE_ORDER_DETAILS><PRICE_QUANTITY>hundert</PRICE_QUANTITY></ARTICLE_ORDER_DETAILS>',
+            '<ARTICLE_PRICE><PRICE_AMOUNT>45.00</PRICE_AMOUNT><PRICE_FACTOR>0</PRICE_FACTOR></ARTICLE_PRICE>'
+            . '<ARTICLE_PRICE><PRICE_AMOUNT>auf Anfrage</PRICE_AMOUNT></ARTICLE_PRICE>'
+        ));
+
+        [$price, $onRequest] = $catalog->getArticles()[0]->getPrices();
+        self::assertNull($price->getPriceQuantity());
+        self::assertNull($price->getPriceFactor());
+        self::assertNull($price->getUnitPrice());
+        self::assertNull($onRequest->getAmount());
+
+        $warnings = implode("\n", $catalog->getWarnings());
+        self::assertCount(3, $catalog->getWarnings());
+        self::assertStringContainsString('PRICE_QUANTITY', $warnings);
+        self::assertStringContainsString('PRICE_FACTOR', $warnings);
+        self::assertStringContainsString('PRICE_AMOUNT', $warnings);
+        self::assertStringNotContainsString('hundert', $warnings);
+    }
+
+    public function test_price_base_leaves_the_unit_price_open(): void {
+        $catalog = $this->parser->parse($this->bmecatArticle(
+            '<ARTICLE_ORDER_DETAILS><ORDER_UNIT>RO</ORDER_UNIT></ARTICLE_ORDER_DETAILS>',
+            '<ARTICLE_PRICE><PRICE_AMOUNT>2.00</PRICE_AMOUNT><PRICE_BASE><PRICE_UNIT>MTR</PRICE_UNIT><PRICE_UNIT_FACTOR>0.01</PRICE_UNIT_FACTOR></PRICE_BASE></ARTICLE_PRICE>'
+        ));
+
+        self::assertNull($catalog->getArticles()[0]->getPrice()?->getUnitPrice());
+        self::assertStringContainsString('PRICE_BASE', implode("\n", $catalog->getWarnings()));
+    }
+
+    public function test_deleted_articles_are_kept_apart(): void {
+        $xml = <<<'XML'
+<?xml version="1.0" encoding="UTF-8"?>
+<BMECAT version="1.2">
+  <T_UPDATE_PRODUCTS prev_version="1">
+    <ARTICLE mode="delete"><SUPPLIER_AID>OLD-1</SUPPLIER_AID></ARTICLE>
+    <ARTICLE mode="update"><SUPPLIER_AID>UPD-1</SUPPLIER_AID></ARTICLE>
+    <ARTICLE><SUPPLIER_AID>NEW-1</SUPPLIER_AID></ARTICLE>
+  </T_UPDATE_PRODUCTS>
+</BMECAT>
+XML;
+
+        $catalog = $this->parser->parse($xml);
+
+        self::assertSame(['UPD-1', 'NEW-1'], array_map(static fn (BmecatArticle $a): string => $a->getArticleNumber(), $catalog->getArticles()));
+        self::assertSame(['update', null], array_map(static fn (BmecatArticle $a): ?string => $a->getMode(), $catalog->getArticles()));
+        self::assertCount(1, $catalog->getDeletedArticles());
+        self::assertSame('OLD-1', $catalog->getDeletedArticles()[0]->getArticleNumber());
+        self::assertTrue($catalog->getDeletedArticles()[0]->isDeleted());
+    }
+
+    public function test_price_type_is_the_callers_choice(): void {
+        // Der Listenpreis mit Umsatzsteuer steht vorn; ohne Angabe gilt weiter
+        // die Reihenfolge der Datei.
+        $article = $this->parser->parse($this->bmecatArticle(
+            '',
+            '<ARTICLE_PRICE price_type="gros_list"><PRICE_AMOUNT>99.00</PRICE_AMOUNT></ARTICLE_PRICE>'
+            . '<ARTICLE_PRICE price_type="net_customer"><PRICE_AMOUNT>40.00</PRICE_AMOUNT><LOWER_BOUND>10</LOWER_BOUND></ARTICLE_PRICE>'
+            . '<ARTICLE_PRICE price_type="net_customer"><PRICE_AMOUNT>45.00</PRICE_AMOUNT></ARTICLE_PRICE>'
+            . '<ARTICLE_PRICE price_type="net_list"><PRICE_AMOUNT>50.00</PRICE_AMOUNT><LOWER_BOUND>10</LOWER_BOUND></ARTICLE_PRICE>'
+        ))->getArticles()[0];
+
+        self::assertSame('99.0000', $article->getPrice()?->getAmount()?->getAmount());
+        self::assertSame('45.0000', $article->getPrice(['net_customer', 'net_list'])?->getAmount()?->getAmount());
+        self::assertSame('50.0000', $article->getPrice(['nrp', 'net_list'])?->getAmount()?->getAmount());
+        self::assertNull($article->getPrice(['nrp']));
+        self::assertCount(2, $article->getScalePrices());
+        self::assertCount(1, $article->getScalePrices('net_customer'));
     }
 
     public function test_exponent_notation_prices_are_resolved(): void {
