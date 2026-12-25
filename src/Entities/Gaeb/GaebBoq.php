@@ -34,6 +34,8 @@ final class GaebBoq {
      * @param list<GaebChangeOrder>  $changeOrders addendum heads of the document
      * @param list<string>           $preamble contractual terms ahead of the bill of quantities (GAEB 90: T0/T1/T9, DA XML: AddText im Vergabeblock), one text per block
      * @param bool|null              $bidCommentPermitted `PrjInfo/BidCommPerm`; null = the file does not say
+     * @param string|null            $ordinalMask how the source file splits its ordinal numbers, see {@see getOrdinalMask()}
+     * @param list<string>           $warnings what the reader could not make sense of
      */
     public function __construct(
         private readonly ?string $version = null,
@@ -49,8 +51,20 @@ final class GaebBoq {
         private readonly array $changeOrders = [],
         private readonly array $costTypes = [],
         private readonly array $preamble = [],
-        private readonly ?bool $bidCommentPermitted = null
+        private readonly ?bool $bidCommentPermitted = null,
+        private readonly ?string $ordinalMask = null,
+        private readonly array $warnings = []
     ) {}
+
+    /**
+     * The same document with other groups and items.
+     *
+     * @param list<GaebSection> $sections
+     * @param list<GaebItem>    $items
+     */
+    public function withStructure(array $sections, array $items): self {
+        return new self(...array_replace(get_object_vars($this), ['sections' => $sections, 'items' => $items]));
+    }
 
     /** GAEB DA XML version, e.g. "3.3". */
     public function getVersion(): ?string {
@@ -167,6 +181,26 @@ final class GaebBoq {
      */
     public function isBidCommentPermitted(): ?bool {
         return $this->bidCommentPermitted;
+    }
+
+    /**
+     * Places per level of the ordinal number in the source file, in the
+     * notation of GAEB 90 (`1122PPPPI`). The references themselves are dotted;
+     * the mask is what lets a writer answer in the structure of the tender.
+     * Null where the source has none (DA XML carries the levels as elements).
+     */
+    public function getOrdinalMask(): ?string {
+        return $this->ordinalMask;
+    }
+
+    /**
+     * What the reader could not make sense of: a price that is no number, a
+     * record without its item. The value is missing then, not guessed.
+     *
+     * @return list<string>
+     */
+    public function getWarnings(): array {
+        return $this->warnings;
     }
 
     public function getTotals(): ?GaebTotals {
