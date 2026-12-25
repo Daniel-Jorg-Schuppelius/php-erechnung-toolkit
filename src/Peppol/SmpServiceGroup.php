@@ -54,13 +54,30 @@ final class SmpServiceGroup {
      * Ob der Teilnehmer den Dokumenttyp empfangen kann.
      */
     public function supports(DocumentTypeId $documentTypeId): bool {
+        return $this->findRegistration($documentTypeId) !== null;
+    }
+
+    /**
+     * Die Registrierung, unter der der Teilnehmer den Dokumenttyp empfängt.
+     *
+     * Mit ihr ist der SMP nach dem Endpunkt zu fragen: Bei einem Platzhalter
+     * weicht sie von der Kennung des Dokuments ab. Die genaue Registrierung geht
+     * vor, sonst die mit den meisten übereinstimmenden Teilen.
+     */
+    public function findRegistration(DocumentTypeId $documentTypeId): ?DocumentTypeId {
+        $best = null;
         foreach ($this->documentTypeIds as $candidate) {
             if ($candidate->equals($documentTypeId)) {
-                return true;
+                return $candidate;
+            }
+            // Alle Treffer sind Anfänge derselben Kennung, die längere nennt also mehr Teile.
+            if ($candidate->covers($documentTypeId)
+                && ($best === null || strlen($candidate->getCustomizationId()) > strlen($best->getCustomizationId()))) {
+                $best = $candidate;
             }
         }
 
-        return false;
+        return $best;
     }
 
     /**
@@ -69,7 +86,7 @@ final class SmpServiceGroup {
      */
     public function supportsCustomization(string $customizationId): bool {
         foreach ($this->documentTypeIds as $candidate) {
-            if ($candidate->getCustomizationId() === $customizationId) {
+            if ($candidate->coversCustomization($customizationId)) {
                 return true;
             }
         }

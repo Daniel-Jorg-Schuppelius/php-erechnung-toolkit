@@ -15,7 +15,7 @@ namespace Tests\Peppol;
 use DateTimeImmutable;
 use ERechnungToolkit\Enums\SmlZone;
 use ERechnungToolkit\Peppol\Dns\SystemNaptrResolver;
-use ERechnungToolkit\Peppol\{DocumentTypeId, ParticipantId, SmpEndpoint, SmpLookup};
+use ERechnungToolkit\Peppol\{DocumentTypeId, ParticipantId, SmpEndpoint, SmpLookup, SmpServiceGroup};
 use ERechnungToolkit\Peppol\Http\SmpResponse;
 use PHPUnit\Framework\Attributes\DataProvider;
 use RuntimeException;
@@ -104,6 +104,23 @@ class SmpLookupTest extends BaseTestCase {
         $this->assertTrue($group->supports(DocumentTypeId::peppolBisBillingCreditNote()));
         $this->assertTrue($group->supportsCustomization(DocumentTypeId::BIS_BILLING_3));
         $this->assertFalse($group->supports(DocumentTypeId::xrechnungInvoice()));
+    }
+
+    /** N6-23: Der Empfänger mit Platzhalter ist empfangsfähig; gefragt wird mit seiner Registrierung. */
+    public function test_finds_the_registration_behind_a_wildcard(): void {
+        $type = static fn (string $customization): DocumentTypeId => DocumentTypeId::forCustomization($customization, scheme: DocumentTypeId::WILDCARD_SCHEME);
+        $group = new SmpServiceGroup(new ParticipantId(self::PARTICIPANT), [$type('a*'), $type('a@b*'), $type('a@b@c')]);
+
+        $this->assertTrue($group->supports($type('a@x')));
+        $this->assertSame('a*', $group->findRegistration($type('a@x'))?->getCustomizationId());
+        $this->assertSame('a@b*', $group->findRegistration($type('a@b'))?->getCustomizationId());
+        $this->assertSame('a@b@c', $group->findRegistration($type('a@b@c'))?->getCustomizationId());
+        $this->assertSame('a@b*', $group->findRegistration($type('a@b@c@d'))?->getCustomizationId());
+        $this->assertTrue($group->supportsCustomization('a@x'));
+
+        $this->assertFalse($group->supports($type('b@c')));
+        $this->assertNull($group->findRegistration($type('b@c')));
+        $this->assertFalse($group->supportsCustomization('b@c'));
     }
 
     public function test_reads_endpoint_and_certificate_from_the_service_metadata(): void {

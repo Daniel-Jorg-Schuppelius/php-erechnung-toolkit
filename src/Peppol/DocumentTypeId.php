@@ -37,6 +37,12 @@ final class DocumentTypeId implements Stringable {
     /** Schema für Wildcard-Registrierungen. */
     public const WILDCARD_SCHEME = 'peppol-doctype-wildcard';
 
+    /** Platzhalter am Ende einer Customization-ID, nur in SMP-Registrierungen. */
+    private const WILDCARD_INDICATOR = '*';
+
+    /** Trennt die Teile einer Customization-ID, gelesen als „spezialisiert durch". */
+    private const PART_SEPARATOR = '@';
+
     /** Trenner zwischen Schema und Wert in der kanonischen Form. */
     public const SEPARATOR = '::';
 
@@ -199,9 +205,50 @@ final class DocumentTypeId implements Stringable {
         return $this->version;
     }
 
-    /** Ob die Kennung als Wildcard registriert ist. */
+    /** Ob die Kennung das Wildcard-Schema trägt; den Platzhalter selbst kann sie weglassen. */
     public function isWildcard(): bool {
         return $this->scheme === self::WILDCARD_SCHEME;
+    }
+
+    /**
+     * Ob diese SMP-Registrierung den Dokumenttyp abdeckt.
+     *
+     * Regeln der Peppol-Policy „Use of Identifiers" 4.4.0, Abschnitt 5.1.2:
+     * Ohne Platzhalter zählt nur die Gleichheit von Schema und Wert. Mit
+     * Platzhalter müssen alle Teile davor übereinstimmen; dahinter dürfen
+     * beliebig viele folgen (`a*` deckt `a` und `a@b`, nicht `ab`).
+     */
+    public function covers(self $documentTypeId): bool {
+        return $this->equals($documentTypeId)
+            || ($this->scheme === $documentTypeId->scheme
+                && $this->rootNamespace === $documentTypeId->rootNamespace
+                && $this->localName === $documentTypeId->localName
+                && $this->version === $documentTypeId->version
+                && $this->coversCustomization($documentTypeId->customizationId));
+    }
+
+    /** Wie {@see covers()}, allein für die Customization-ID. */
+    public function coversCustomization(string $customizationId): bool {
+        if ($this->customizationId === $customizationId) {
+            return true;
+        }
+
+        $root = $this->wildcardRoot();
+
+        return $root !== null
+            && !str_contains($customizationId, self::WILDCARD_INDICATOR)
+            && ($customizationId === $root || str_starts_with($customizationId, $root . self::PART_SEPARATOR));
+    }
+
+    /** Die Customization-ID vor dem Platzhalter; null ohne gültigen Platzhalter. */
+    private function wildcardRoot(): ?string {
+        if (!$this->isWildcard() || !str_ends_with($this->customizationId, self::WILDCARD_INDICATOR)) {
+            return null;
+        }
+
+        $root = substr($this->customizationId, 0, -1);
+
+        return $root === '' || str_ends_with($root, self::PART_SEPARATOR) || str_contains($root, self::WILDCARD_INDICATOR) ? null : $root;
     }
 
     /** Der Wert ohne Schema-Präfix. */
