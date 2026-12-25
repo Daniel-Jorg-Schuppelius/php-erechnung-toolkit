@@ -4,20 +4,20 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "ac6e06ecc07b0d655859f43a7e944ccd",
+    "content-hash": "bab7b9e4d5e29ae11004c62849494de4",
     "packages": [
         {
             "name": "dschuppelius/php-common-toolkit",
-            "version": "v2.19.3",
+            "version": "v2.25.1",
             "source": {
                 "type": "git",
                 "url": "https://github.com/DSchuppelius/php-common-toolkit.git",
-                "reference": "25a24f5bb36e5ee551536502de040f67756a6d9d"
+                "reference": "e8ab806beb4c4205d64ede7bbc02be6bc4262bec"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/DSchuppelius/php-common-toolkit/zipball/25a24f5bb36e5ee551536502de040f67756a6d9d",
-                "reference": "25a24f5bb36e5ee551536502de040f67756a6d9d",
+                "url": "https://api.github.com/repos/DSchuppelius/php-common-toolkit/zipball/e8ab806beb4c4205d64ede7bbc02be6bc4262bec",
+                "reference": "e8ab806beb4c4205d64ede7bbc02be6bc4262bec",
                 "shasum": ""
             },
             "require": {
@@ -34,6 +34,10 @@
                 "laravel/pint": "^1.27",
                 "phpstan/phpstan": "^2.1",
                 "phpunit/phpunit": "^11.0"
+            },
+            "suggest": {
+                "ext-exif": "EXIF-Drehung von JPEG vor dem Schwärzen anwenden (ImageRedactHelper)",
+                "ext-gd": "Bilder schwärzen (ImageRedactHelper)"
             },
             "type": "library",
             "autoload": {
@@ -59,25 +63,29 @@
                 "issues": "https://github.com/DSchuppelius/php-common-toolkit/issues",
                 "source": "https://github.com/DSchuppelius/php-common-toolkit"
             },
-            "time": "2026-12-17T14:35:58+00:00"
+            "time": "2026-12-24T07:55:59+00:00"
         },
         {
             "name": "dschuppelius/php-config-toolkit",
-            "version": "v0.5.16.2",
+            "version": "v0.5.17",
             "source": {
                 "type": "git",
                 "url": "https://github.com/DSchuppelius/php-config-toolkit.git",
-                "reference": "8ad78602548847d8781a4d4ad6221480199988f4"
+                "reference": "ab04519150fc120ffec9ddd381ac2e739c1d86af"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/DSchuppelius/php-config-toolkit/zipball/8ad78602548847d8781a4d4ad6221480199988f4",
-                "reference": "8ad78602548847d8781a4d4ad6221480199988f4",
+                "url": "https://api.github.com/repos/DSchuppelius/php-config-toolkit/zipball/ab04519150fc120ffec9ddd381ac2e739c1d86af",
+                "reference": "ab04519150fc120ffec9ddd381ac2e739c1d86af",
                 "shasum": ""
             },
             "require": {
                 "dschuppelius/php-error-toolkit": "^2.8.1",
-                "php": ">=8.0 <8.6"
+                "php": ">=8.2 <8.7"
+            },
+            "conflict": {
+                "daniel-jorg-schuppelius/php-pdf-toolkit": "<0.34.0",
+                "dschuppelius/php-common-toolkit": "<2.19.1"
             },
             "require-dev": {
                 "laravel/pint": "^1.27",
@@ -108,24 +116,24 @@
                 "issues": "https://github.com/DSchuppelius/php-config-toolkit/issues",
                 "source": "https://github.com/DSchuppelius/php-config-toolkit"
             },
-            "time": "2026-12-17T09:37:57+00:00"
+            "time": "2026-12-25T10:13:07+00:00"
         },
         {
             "name": "dschuppelius/php-error-toolkit",
-            "version": "v2.8.7.2",
+            "version": "v2.9.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/DSchuppelius/php-error-toolkit.git",
-                "reference": "093432fdcdd99dfa2a0a579fdb624fe66b6d39a0"
+                "reference": "861f321467ff8f95ed8223936af48db4f0618332"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/DSchuppelius/php-error-toolkit/zipball/093432fdcdd99dfa2a0a579fdb624fe66b6d39a0",
-                "reference": "093432fdcdd99dfa2a0a579fdb624fe66b6d39a0",
+                "url": "https://api.github.com/repos/DSchuppelius/php-error-toolkit/zipball/861f321467ff8f95ed8223936af48db4f0618332",
+                "reference": "861f321467ff8f95ed8223936af48db4f0618332",
                 "shasum": ""
             },
             "require": {
-                "php": ">=8.1 <8.6",
+                "php": ">=8.2 <8.7",
                 "psr/log": "^3.0"
             },
             "require-dev": {
@@ -170,7 +178,7 @@
                 "issues": "https://github.com/DSchuppelius/php-error-toolkit/issues",
                 "source": "https://github.com/DSchuppelius/php-error-toolkit"
             },
-            "time": "2026-12-17T09:36:08+00:00"
+            "time": "2026-12-25T10:12:59+00:00"
         },
         {
             "name": "maxmind-db/reader",
@@ -4061,7 +4069,7 @@
     "prefer-stable": true,
     "prefer-lowest": false,
     "platform": {
-        "php": ">=8.2 <8.6",
+        "php": ">=8.2 <8.7",
         "ext-dom": "*",
         "ext-libxml": "*"
     },
@@ -4069,5 +4077,5 @@
     "platform-overrides": {
         "php": "8.2.0"
     },
-    "plugin-api-version": "2.9.0"
+    "plugin-api-version": "2.6.0"
 }
