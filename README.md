@@ -124,8 +124,9 @@ $builder
 ```
 
 `getUnitPrice()` therefore may carry more than two decimals; every other amount
-has those of the currency. The UGL price field holds two decimals only, finer
-prices are written with the price unit (per 10, 100 or 1000).
+has those of the currency. The price fields of UGL and DATANORM hold two
+decimals only, finer prices are written with the price unit (per 10, 100 or
+1000). `DatanormGenerator::getLosses()` names the articles where none is exact.
 
 ## Quantities, Units and Unknown Codes
 

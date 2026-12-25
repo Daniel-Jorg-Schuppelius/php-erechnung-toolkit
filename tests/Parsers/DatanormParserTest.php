@@ -439,4 +439,98 @@ class DatanormParserTest extends BaseTestCase {
         self::assertSame('10.00', $catalog->getArticles()[0]->getPrice()?->getAmount());
         self::assertNotEmpty($catalog->getWarnings());
     }
+
+    /** @param list<string> $records */
+    private function v5File(array $records, bool $footer = true): string {
+        $lines = ['V;050;A;20260816;EUR;Test;;TESTCO;;;;;;;;', ...$records];
+        if ($footer) {
+            $lines[] = sprintf('E;%d;;', count($lines) + 1);
+        }
+
+        return implode("\r\n", $lines) . "\r\n";
+    }
+
+    public function test_v5_file_without_footer_is_warned(): void {
+        $articles = ['A;N;X-1;Testartikel;;PCE;2;1;1000;;;;', 'A;N;X-2;Testartikel;;PCE;2;1;2000;;;;'];
+
+        $truncated = $this->parser->parse($this->v5File($articles, false), 'UTF-8');
+        self::assertCount(2, $truncated->getArticles());
+        self::assertCount(1, $truncated->getWarnings());
+        self::assertStringContainsString('no E-record', $truncated->getWarnings()[0]);
+
+        // The same parser reads a complete file next, and a second truncated one.
+        self::assertSame([], $this->parser->parse($this->v5File($articles), 'UTF-8')->getWarnings());
+        self::assertCount(1, $this->parser->parse($this->v5File($articles, false), 'UTF-8')->getWarnings());
+        // A footer without a count is complete as well, and DATANORM 4 has none.
+        self::assertSame([], $this->parser->parse($this->v5File($articles, false) . "E;\r\n", 'UTF-8')->getWarnings());
+        self::assertSame([], $this->parser->parse($this->v4ArticleFile(), 'UTF-8')->getWarnings());
+    }
+
+    public function test_unreadable_price_is_warned_with_its_line(): void {
+        $catalog = $this->parser->parse($this->v5File([
+            'A;N;X-1;Komma;;PCE;2;1;12,50;;;;',
+            'A;N;X-2;Negativ;;PCE;2;1;-500;;;;',
+            'A;N;X-3;Leer;;PCE;2;1;;;;;',
+            'A;N;X-4;Null;;PCE;2;1;000;;;;',
+            'A;N;X-5;Gut;;PCE;2;1;1250;;;;',
+        ]), 'UTF-8');
+
+        self::assertSame([null, null, null, null, '12.50'], array_map(
+            static fn ($article) => $article->getPrice()?->getAmount(),
+            $catalog->getArticles()
+        ));
+        self::assertCount(2, $catalog->getWarnings());
+        self::assertStringStartsWith('line 2:', $catalog->getWarnings()[0]);
+        self::assertStringStartsWith('line 3:', $catalog->getWarnings()[1]);
+        // The content of the field stays out of the message.
+        self::assertStringNotContainsString('12,50', $catalog->getWarnings()[0]);
+    }
+
+    public function test_price_unit_that_is_no_number_drops_the_price(): void {
+        $catalog = $this->parser->parse($this->v5File([
+            'A;N;X-1;Text;;PCE;2;C;1000;;;;',
+            'A;N;X-2;Leer;;PCE;2;;1000;;;;',
+            'P;X-3;1;C;1000;;;;;;;;',
+            'P;X-4;1;100;1000;;;;;;;;',
+        ]), 'UTF-8');
+
+        self::assertNull($catalog->getArticles()[0]->getPrice());
+        self::assertSame(['10.00', 1], [$catalog->getArticles()[1]->getPrice()?->getAmount(), $catalog->getArticles()[1]->getPriceUnitAmount()]);
+        self::assertCount(1, $catalog->getPriceChanges());
+        self::assertSame('X-4', $catalog->getPriceChanges()[0]->getArticleNumber());
+        self::assertCount(2, $catalog->getWarnings());
+        self::assertStringContainsString('X-1', $catalog->getWarnings()[0]);
+    }
+
+    public function test_discount_values_with_a_separator_are_read_as_written(): void {
+        $catalog = $this->parser->parse(implode("\r\n", [
+            $this->v4Header('Rabattgruppen'),
+            'R;;R010;1;12,5;Komma;',
+            'R;;R020;1;20,00;Zwei Stellen;',
+            'R;;R030;2;1,2;Faktor;',
+            'R;;R040;2;0.95;Punkt;',
+            'R;;R050;1;1250;Ohne Trenner;',
+            'R;;R060;1;-500;Negativ;',
+            'R;;R070;1;keiner;Text;',
+        ]) . "\r\n", 'UTF-8');
+
+        self::assertSame(['R010' => 12.5, 'R020' => 20.0, 'R030' => 1.2, 'R040' => 0.95, 'R050' => 12.5], array_map(
+            static fn ($group) => $group->getValue(),
+            $catalog->getDiscountGroups()
+        ));
+        self::assertCount(2, $catalog->getWarnings());
+    }
+
+    public function test_v4_price_record_loses_only_the_article_with_the_unreadable_discount(): void {
+        $catalog = $this->parser->parse(implode("\r\n", [
+            $this->v4Header('Preisdatei'),
+            'P;A;ROHR-15;1;19950;0;R010;;;;;VENTIL-1;2;4590;1;-500;;;;;BOGEN-2;2;790;1;7,5;;;;;',
+        ]) . "\r\n", 'UTF-8');
+
+        $changes = $catalog->getPriceChanges();
+        self::assertSame(['ROHR-15', 'BOGEN-2'], array_map(static fn ($change) => $change->getArticleNumber(), $changes));
+        self::assertSame(7.5, $changes[1]->getDiscounts()[0]->getValue());
+        self::assertCount(1, $catalog->getWarnings());
+        self::assertStringContainsString('VENTIL-1', $catalog->getWarnings()[0]);
+    }
 }

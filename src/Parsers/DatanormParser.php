@@ -13,6 +13,7 @@ declare(strict_types=1);
 namespace ERechnungToolkit\Parsers;
 
 use CommonToolkit\Enums\CurrencyCode;
+use CommonToolkit\Helper\Data\NumberHelper;
 use CommonToolkit\ValueObjects\Money;
 use DateTimeImmutable;
 use ERechnungToolkit\Entities\Datanorm\{
@@ -67,6 +68,10 @@ final class DatanormParser {
     private ?DatanormCatalog $catalog = null;
     private string $encoding = 'CP850';
 
+    /** Line being read, for the warnings of its fields. */
+    private int $line = 0;
+    private bool $hasFooter = false;
+
     /**
      * Parses a DATANORM file from a string.
      *
@@ -76,6 +81,7 @@ final class DatanormParser {
         $this->articles = [];
         $this->dimensionParts = [];
         $this->encoding = $encoding;
+        $this->hasFooter = false;
 
         $lines = preg_split('/\r\n|\r|\n/', $content) ?: [];
         // Drop a trailing DOS EOF marker and empty trailing lines.
@@ -99,6 +105,7 @@ final class DatanormParser {
             if ($index === 0) {
                 continue;
             }
+            $this->line = $index + 1;
             try {
                 $this->parseRecord($catalog, $version, $line, $index + 1);
             } catch (Throwable $exception) {
@@ -111,6 +118,9 @@ final class DatanormParser {
             $this->resolveTexts($catalog, $article);
         }
 
+        if ($version === DatanormVersion::V5 && !$this->hasFooter) {
+            $catalog->addWarning('The file has no E-record, which closes every DATANORM 5 file - it may be truncated.');
+        }
         if ($catalog->getDeclaredLineCount() !== null && $catalog->getDeclaredLineCount() !== $lineCount) {
             $catalog->addWarning(sprintf(
                 'E-record declares %d lines but the file contains %d — the file may be truncated.',
@@ -638,7 +648,7 @@ final class DatanormParser {
                 articleNumber: $articleNumber,
                 priceIndicator: DatanormPriceIndicator::tryFrom((int) ($this->field($fields, 2) ?? '1')) ?? DatanormPriceIndicator::ListPrice,
                 price: $this->moneyFromMinor($catalog, $this->field($fields, 4)),
-                priceUnitAmount: DatanormPriceCalculator::resolvePriceUnitAmount((int) ($this->field($fields, 3) ?? '1'), DatanormVersion::V5),
+                priceUnitAmount: $this->unitAmount($this->field($fields, 3), DatanormVersion::V5),
                 discountGroup: $this->field($fields, 5),
                 discounts: $this->discountChain($fields, [[6, 7], [8, 9], [10, 11]]),
                 validFrom: $this->dateFromYmd($this->field($fields, 12) ?? '')
@@ -661,13 +671,19 @@ final class DatanormParser {
                 continue;
             }
             $discountGroup = null;
-            $discounts = [];
             $firstKind = $this->field($fields, $base + 3);
-            if ($firstKind === '0') {
-                $discountGroup = $this->field($fields, $base + 4);
-                $discounts = $this->discountChain($fields, [[$base + 5, $base + 6], [$base + 7, $base + 8]]);
-            } else {
-                $discounts = $this->discountChain($fields, [[$base + 3, $base + 4], [$base + 5, $base + 6], [$base + 7, $base + 8]]);
+            try {
+                if ($firstKind === '0') {
+                    $discountGroup = $this->field($fields, $base + 4);
+                    $discounts = $this->discountChain($fields, [[$base + 5, $base + 6], [$base + 7, $base + 8]]);
+                } else {
+                    $discounts = $this->discountChain($fields, [[$base + 3, $base + 4], [$base + 5, $base + 6], [$base + 7, $base + 8]]);
+                }
+            } catch (RuntimeException $exception) {
+                // Der Satz trägt bis zu drei Artikel: nur dieser entfällt.
+                $catalog->addWarning(sprintf('line %d: article "%s": %s', $this->line, $articleNumber, $exception->getMessage()));
+
+                continue;
             }
             $catalog->addPriceChange(new DatanormPriceChange(
                 articleNumber: $articleNumber,
@@ -708,6 +724,7 @@ final class DatanormParser {
 
     /** @param list<string> $fields */
     private function parseFooterV5(DatanormCatalog $catalog, array $fields): void {
+        $this->hasFooter = true;
         $count = $this->field($fields, 1);
         $catalog->setDeclaredLineCount($count !== null && ctype_digit($count) ? (int) $count : null);
         $catalog->setFooterRemark($this->field($fields, 2));
@@ -797,7 +814,7 @@ final class DatanormParser {
             weight: ($w = $this->field($fields, 14)) !== null && (int) $w > 0 ? ((int) $w) / 100 : null,
             weightFactor: ($wf = $this->field($fields, 15)) !== null && (int) $wf > 0 ? ((int) $wf) / 1000000 : null,
             priceIndicator: DatanormPriceIndicator::tryFrom((int) ($this->field($fields, 8) ?? '0')),
-            priceUnitAmount: DatanormPriceCalculator::resolvePriceUnitAmount((int) ($this->field($fields, 9) ?? '1'), DatanormVersion::V5),
+            priceUnitAmount: $this->unitAmount($this->field($fields, 9), DatanormVersion::V5),
             dayPriceFactor: ($f = $this->field($fields, 13)) !== null && (int) $f > 0 ? ((int) $f) / 1000 : null
         );
     }
@@ -814,7 +831,7 @@ final class DatanormParser {
             weight: ((int) ($this->field($fields, 10) ?? '0')) / 100,
             weightFactor: ((int) ($this->field($fields, 11) ?? '1000')) / 1000,
             priceIndicator: DatanormPriceIndicator::tryFrom((int) ($this->field($fields, 6) ?? '0')),
-            priceUnitAmount: DatanormPriceCalculator::resolvePriceUnitAmount((int) ($this->field($fields, 7) ?? '1'), DatanormVersion::V5)
+            priceUnitAmount: $this->unitAmount($this->field($fields, 7), DatanormVersion::V5)
         );
     }
 
@@ -898,12 +915,9 @@ final class DatanormParser {
 
     /** Ganzzahliges Preisfeld (DATANORM-4-Tagespreise) -> Money, scale 2. */
     private function wholeMoney(DatanormCatalog $catalog, ?string $raw): ?Money {
-        $raw = $raw !== null ? trim($raw) : '';
-        if ($raw === '' || !ctype_digit($raw) || (int) $raw === 0) {
-            return null;
-        }
+        $amount = $this->priceField($catalog, $raw);
 
-        return Money::of((int) $raw, $catalog->getCurrency(), 2);
+        return $amount === null ? null : Money::of($amount, $catalog->getCurrency(), 2);
     }
 
     /** @param list<string> $fields */
@@ -920,7 +934,7 @@ final class DatanormParser {
             percent: $percent,
             isDiscount: ($this->field($fields, 8) ?? '+') === '-',
             priceIndicator: DatanormPriceIndicator::tryFrom((int) ($this->field($fields, 9) ?? '0')),
-            priceUnitAmount: DatanormPriceCalculator::resolvePriceUnitAmount((int) ($this->field($fields, 10) ?? '1'), DatanormVersion::V5),
+            priceUnitAmount: $this->unitAmount($this->field($fields, 10), DatanormVersion::V5),
             basis: ($basis = $this->field($fields, 13)) !== null ? (int) $basis : null,
             from: $this->field($fields, 14),
             to: $this->field($fields, 15),
@@ -1023,7 +1037,7 @@ final class DatanormParser {
      */
     private function priceWithUnit(DatanormCatalog $catalog, ?string $unitRaw, ?string $priceRaw, DatanormVersion $version, string $articleNumber): array {
         try {
-            $priceUnitAmount = DatanormPriceCalculator::resolvePriceUnitAmount((int) ($unitRaw ?? ($version === DatanormVersion::V4 ? '0' : '1')), $version);
+            $priceUnitAmount = $this->unitAmount($unitRaw, $version);
         } catch (InvalidArgumentException $exception) {
             $catalog->addWarning(sprintf('Article "%s": %s — price dropped.', $articleNumber, $exception->getMessage()));
 
@@ -1033,14 +1047,37 @@ final class DatanormParser {
         return [$priceUnitAmount, $this->moneyFromMinor($catalog, $priceRaw)];
     }
 
-    /** `N6/2`-style minor-unit value -> Money, null for empty/zero/non-numeric. */
+    /**
+     * Units a price refers to; an empty field means one.
+     *
+     * @throws InvalidArgumentException If the field holds something else than a price unit
+     */
+    private function unitAmount(?string $raw, DatanormVersion $version): int {
+        $raw ??= $version === DatanormVersion::V4 ? '0' : '1';
+        if (!ctype_digit($raw)) {
+            throw new InvalidArgumentException('the price unit is not a number');
+        }
+
+        return DatanormPriceCalculator::resolvePriceUnitAmount((int) $raw, $version);
+    }
+
+    /** `N6/2`-style minor-unit value -> Money, null for empty and zero (no price). */
     private function moneyFromMinor(DatanormCatalog $catalog, ?string $raw): ?Money {
-        $raw = $raw !== null ? trim($raw) : '';
-        if ($raw === '' || !ctype_digit($raw) || (int) $raw === 0) {
+        $amount = $this->priceField($catalog, $raw);
+
+        return $amount === null ? null : Money::ofMinor($amount, $catalog->getCurrency(), 2);
+    }
+
+    /** Digits of a price field; anything else is no price either, but reported. */
+    private function priceField(DatanormCatalog $catalog, ?string $raw): ?int {
+        $raw = trim((string) $raw);
+        if ($raw !== '' && !ctype_digit($raw)) {
+            $catalog->addWarning(sprintf('line %d: a price field is not a plain number - price dropped.', $this->line));
+
             return null;
         }
 
-        return Money::ofMinor((int) $raw, $catalog->getCurrency(), 2);
+        return (int) $raw === 0 ? null : (int) $raw;
     }
 
     /**
@@ -1068,11 +1105,21 @@ final class DatanormParser {
         return $discounts;
     }
 
-    /** Discount/surcharge values are N2/2 percent (2000 -> 20.0), factors N1/3 (1200 -> 1.2). */
+    /**
+     * Discount/surcharge values are N2/2 percent (2000 -> 20.0), factors N1/3
+     * (1200 -> 1.2). Some writers set the separator; `12,5` then is the value.
+     */
     private function discountValue(DatanormDiscountKind $kind, string $raw): float {
-        $value = (int) preg_replace('/\D/', '', $raw);
+        if (ctype_digit($raw)) {
+            return (int) $raw / ($kind === DatanormDiscountKind::Factor ? 1000 : 100);
+        }
 
-        return $kind === DatanormDiscountKind::Factor ? $value / 1000 : $value / 100;
+        $value = preg_match('/^\d+[.,]\d+$/', $raw) === 1 ? NumberHelper::normalizeDecimalStringOrNull($raw) : null;
+        if ($value === null) {
+            throw new RuntimeException('a discount value is not a number - record skipped.');
+        }
+
+        return (float) $value;
     }
 
     private function dateFromDdmmyy(string $value): ?DateTimeImmutable {

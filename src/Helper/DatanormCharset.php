@@ -21,6 +21,7 @@ use ERechnungToolkit\Enums\DatanormVersion;
  * characters `°`, `²`, `³` only in DATANORM 5. Brackets, braces, pipe, tilde
  * and backslash are outside the table and get deterministic replacements —
  * deliberately no `iconv(…//TRANSLIT)`, whose output depends on LC_CTYPE.
+ * CR/LF end a record, so inside a field they become a space.
  *
  * The semicolon is the field separator and cannot be escaped; it is replaced
  * with a comma when encoding field content.
@@ -77,6 +78,8 @@ final class DatanormCharset {
      * any remaining unmappable character becomes `?`.
      */
     public static function encode(string $value, DatanormVersion $version = DatanormVersion::V5): string {
+        // Ein Umbruch im Feld beendet den Satz, 0x1A für manche Programme die Datei.
+        $value = (string) preg_replace('/\r\n|[\x00-\x08\x0A-\x1F\x7F]/', ' ', $value);
         $value = strtr($value, self::REPLACEMENTS);
         if ($version === DatanormVersion::V4) {
             $value = strtr($value, self::V4_REPLACEMENTS);

@@ -355,4 +355,153 @@ class DatanormGeneratorTest extends BaseTestCase {
         self::assertSame('Größen-Katalog', $parsed->getDescription());
         self::assertStringContainsString('für 5 EUR', $parsed->getArticles()[0]->getName());
     }
+
+    /** @param list<DatanormArticle> $articles */
+    private function priceCatalog(DatanormVersion $version, array $articles = []): DatanormCatalog {
+        $catalog = new DatanormCatalog(
+            version: $version,
+            dataMark: DatanormDataMark::Articles,
+            creationDate: new DateTimeImmutable('2026-08-16'),
+            currency: CurrencyCode::Euro,
+            infoText: 'Preise'
+        );
+        foreach ($articles as $article) {
+            $catalog->addArticle($article);
+        }
+
+        return $catalog;
+    }
+
+    private function pricedArticle(string $price, int $scale, int $unit = 1, string $number = 'KLEIN-1'): DatanormArticle {
+        return new DatanormArticle(
+            articleNumber: $number,
+            shortDescription1: 'Kleinteil',
+            unit: 'PCE',
+            priceIndicator: DatanormPriceIndicator::NetPrice,
+            priceUnitAmount: $unit,
+            price: Money::of($price, CurrencyCode::Euro, $scale)
+        );
+    }
+
+    public function test_price_with_more_decimals_moves_to_the_next_price_unit(): void {
+        // [price, unit, expected price, expected unit]
+        $cases = [
+            ['0.0042', 1, '0.42', 100],
+            ['0.125', 1, '1.25', 10],
+            ['0.00001', 1, '0.01', 1000],
+            ['12.3450', 10, '123.45', 100],
+            // Nothing to gain: exact already, whatever the scale says.
+            ['1.5000', 1, '1.50', 1],
+        ];
+        foreach ([DatanormVersion::V4, DatanormVersion::V5] as $version) {
+            foreach ($cases as [$price, $unit, $expectedPrice, $expectedUnit]) {
+                $output = $this->generator->generateArticleFile($this->priceCatalog($version, [$this->pricedArticle($price, 5, $unit)]));
+                $parsed = $this->parser->parse($output);
+
+                self::assertSame([], $parsed->getWarnings(), $version->name . ' ' . $price);
+                self::assertSame($expectedPrice, $parsed->getArticles()[0]->getPrice()?->getAmount(), $version->name . ' ' . $price);
+                self::assertSame($expectedUnit, $parsed->getArticles()[0]->getPriceUnitAmount(), $version->name . ' ' . $price);
+                self::assertSame([], $this->generator->getLosses(), $version->name . ' ' . $price);
+            }
+        }
+    }
+
+    public function test_price_no_unit_makes_exact_is_rounded_and_reported(): void {
+        $catalog = $this->priceCatalog(DatanormVersion::V5, [
+            $this->pricedArticle('0.333333', 6, 1, 'DRITTEL'),
+            $this->pricedArticle('0.000001', 6, 1, 'WINZIG'),
+            // Per 1000 it would no longer fit the price field.
+            $this->pricedArticle('98765.4321', 4, 1, 'TEUER'),
+            $this->pricedArticle('1.25', 2, 1, 'GLATT'),
+        ]);
+
+        $articles = $this->parser->parse($this->generator->generateArticleFile($catalog))->getArticles();
+
+        self::assertSame(['333.33', 1000], [$articles[0]->getPrice()?->getAmount(), $articles[0]->getPriceUnitAmount()]);
+        self::assertNull($articles[1]->getPrice());
+        self::assertSame(['987654.32', 10], [$articles[2]->getPrice()?->getAmount(), $articles[2]->getPriceUnitAmount()]);
+        self::assertSame(['1.25', 1], [$articles[3]->getPrice()?->getAmount(), $articles[3]->getPriceUnitAmount()]);
+
+        $losses = $this->generator->getLosses();
+        self::assertCount(2, $losses);
+        self::assertStringContainsString('2 article(s) have more decimals', $losses[0]);
+        self::assertStringContainsString('DRITTEL, TEUER', $losses[0]);
+        self::assertStringContainsString('no price', $losses[1]);
+        self::assertStringContainsString('WINZIG', $losses[1]);
+
+        // The list belongs to the last file only.
+        $this->generator->generateArticleFile($this->priceCatalog(DatanormVersion::V5, [$this->pricedArticle('1.25', 2)]));
+        self::assertSame([], $this->generator->getLosses());
+    }
+
+    public function test_v4_keeps_the_price_unit_when_scale_prices_refer_to_it(): void {
+        foreach ([[DatanormVersion::V4, '0.13', 1], [DatanormVersion::V5, '1.25', 10]] as [$version, $price, $unit]) {
+            $article = $this->pricedArticle('0.125', 3);
+            $article->addScalePrice(new DatanormScalePrice(
+                articleNumber: 'KLEIN-1',
+                indicator: DatanormScalePrice::INDICATOR_SCALE_PRICE,
+                amount: Money::of('0.115', CurrencyCode::Euro, 3),
+                percent: null,
+                isDiscount: false,
+                priceIndicator: DatanormPriceIndicator::NetPrice,
+                basis: DatanormScalePrice::BASIS_QUANTITY,
+                from: '100',
+                to: '499'
+            ));
+
+            $parsed = $this->parser->parse($this->generator->generateArticleFile($this->priceCatalog($version, [$article])))->getArticles()[0];
+
+            self::assertSame([$price, $unit], [$parsed->getPrice()?->getAmount(), $parsed->getPriceUnitAmount()], $version->name);
+            self::assertSame($version === DatanormVersion::V5 ? ['1.15', 10] : ['0.12', 1], [
+                $parsed->getScalePrices()[0]->getAmount()?->getAmount(),
+                $parsed->getScalePrices()[0]->getPriceUnitAmount(),
+            ], $version->name);
+            self::assertCount($version === DatanormVersion::V5 ? 0 : 1, $this->generator->getLosses(), $version->name);
+        }
+    }
+
+    public function test_price_file_moves_the_unit_in_version_5_and_reports_in_version_4(): void {
+        foreach ([[DatanormVersion::V5, 1, '0.42', 100], [DatanormVersion::V4, null, null, null]] as [$version, $unit, $price, $expectedUnit]) {
+            $catalog = $this->priceCatalog($version);
+            $catalog->addPriceChange(new DatanormPriceChange('KLEIN-1', DatanormPriceIndicator::NetPrice, Money::of('0.0042', CurrencyCode::Euro, 4), $unit));
+
+            $change = $this->parser->parse($this->generator->generatePriceFile($catalog))->getPriceChanges()[0];
+
+            self::assertSame([$price, $expectedUnit], [$change->getPrice()?->getAmount(), $change->getPriceUnitAmount()], $version->name);
+            self::assertCount($version === DatanormVersion::V5 ? 0 : 1, $this->generator->getLosses(), $version->name);
+        }
+    }
+
+    public function test_v5_price_file_does_not_invent_an_unknown_price_unit(): void {
+        $source = $this->priceCatalog(DatanormVersion::V4);
+        $source->addPriceChange(new DatanormPriceChange('A100', DatanormPriceIndicator::ListPrice, Money::ofMinor(4500, CurrencyCode::Euro, 2)));
+        $catalog = $this->parser->parse($this->generator->generatePriceFile($source));
+        self::assertNull($catalog->getPriceChanges()[0]->getPriceUnitAmount());
+
+        // The article of the same catalog knows it.
+        $catalog->addArticle($this->pricedArticle('40.00', 2, 100, 'A100'));
+        self::assertStringContainsString("\r\nP;A100;1;100;4500;", $this->generator->generatePriceFile($catalog, DatanormVersion::V5));
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('A100');
+        $this->generator->generatePriceFile($source, DatanormVersion::V5);
+    }
+
+    public function test_line_breaks_in_a_field_do_not_start_a_record(): void {
+        foreach ([DatanormVersion::V4, DatanormVersion::V5] as $version) {
+            $output = $this->generator->generateArticleFile($this->priceCatalog($version, [new DatanormArticle(
+                articleNumber: 'X-1',
+                shortDescription1: "Rohr\r\nA;N;FREMD;x",
+                shortDescription2: "blank\x1A\nhart",
+                price: Money::ofMinor(500, CurrencyCode::Euro, 2)
+            )]));
+            $parsed = $this->parser->parse($output);
+
+            self::assertSame([], $parsed->getWarnings(), $version->name);
+            self::assertCount(1, $parsed->getArticles(), $version->name);
+            self::assertSame('Rohr A,N,FREMD,x', $parsed->getArticles()[0]->getShortDescription1(), $version->name);
+            self::assertSame('blank  hart', $parsed->getArticles()[0]->getShortDescription2(), $version->name);
+            self::assertSame('5.00', $parsed->getArticles()[0]->getPrice()?->getAmount(), $version->name);
+        }
+    }
 }
