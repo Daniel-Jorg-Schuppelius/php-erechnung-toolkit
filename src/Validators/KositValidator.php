@@ -14,13 +14,13 @@ namespace ERechnungToolkit\Validators;
 
 use CommonToolkit\Helper\FileSystem\{File, Folder};
 use CommonToolkit\Helper\Java;
-use DOMDocument;
 use DOMElement;
 use DOMNode;
 use DOMXPath;
 use ERechnungToolkit\Contracts\ValidatorInterface;
 use ERechnungToolkit\Enums\ValidationSeverity;
-use ERechnungToolkit\Helper\KositCommandHelper;
+use ERechnungToolkit\Exceptions\MalformedXmlException;
+use ERechnungToolkit\Helper\{KositCommandHelper, XmlLoader};
 use ERRORToolkit\Traits\ErrorLog;
 use RuntimeException;
 
@@ -62,6 +62,8 @@ use RuntimeException;
 final class KositValidator implements ValidatorInterface {
     use ErrorLog;
 
+    private const WORK_DIR_PREFIX = 'erechnung_kosit_';
+
     private readonly ?string $jarPath;
     private readonly string $repositoryDir;
     private readonly string $scenariosFile;
@@ -93,15 +95,12 @@ final class KositValidator implements ValidatorInterface {
     }
 
     public function validate(string $xml): ValidationResult {
-        $workDir = $this->createWorkDir();
-        $inputFile = $workDir . DIRECTORY_SEPARATOR . 'invoice.xml';
-
-        try {
+        return Folder::withTemp(function (string $workDir) use ($xml): ValidationResult {
+            $inputFile = $workDir . DIRECTORY_SEPARATOR . 'invoice.xml';
             File::write($inputFile, $xml);
+
             return $this->run($inputFile, $workDir);
-        } finally {
-            Folder::delete($workDir, true);
-        }
+        }, self::WORK_DIR_PREFIX);
     }
 
     public function validateFile(string $filePath): ValidationResult {
@@ -109,12 +108,10 @@ final class KositValidator implements ValidatorInterface {
             self::logErrorAndThrow(RuntimeException::class, "Datei nicht gefunden: $filePath");
         }
 
-        $workDir = $this->createWorkDir();
-        try {
-            return $this->run($filePath, $workDir);
-        } finally {
-            Folder::delete($workDir, true);
-        }
+        return Folder::withTemp(
+            fn (string $workDir): ValidationResult => $this->run($filePath, $workDir),
+            self::WORK_DIR_PREFIX
+        );
     }
 
     /**
@@ -136,11 +133,10 @@ final class KositValidator implements ValidatorInterface {
             self::logErrorAndThrow(RuntimeException::class, 'KoSIT-Validator nicht verfügbar.');
         }
 
-        $workDir = $this->createWorkDir();
-        $outputDir = $workDir . DIRECTORY_SEPARATOR . 'reports';
-        Folder::create($outputDir, 0755, true);
+        return Folder::withTemp(function (string $workDir) use ($filePaths): array {
+            $outputDir = $workDir . DIRECTORY_SEPARATOR . 'reports';
+            Folder::create($outputDir, 0700);
 
-        try {
             $staged = [];
             $index = 0;
             foreach ($filePaths as $original) {
@@ -171,10 +167,9 @@ final class KositValidator implements ValidatorInterface {
                 }
                 $results[$original] = $this->parseReport(File::read($reportFile));
             }
+
             return $results;
-        } finally {
-            Folder::delete($workDir, true);
-        }
+        }, self::WORK_DIR_PREFIX);
     }
 
     /**
@@ -224,15 +219,10 @@ final class KositValidator implements ValidatorInterface {
      * Überführt einen VARL-Report (KoSIT) in ein ValidationResult.
      */
     private function parseReport(string $reportXml): ValidationResult {
-        $previous = libxml_use_internal_errors(true);
         try {
-            $dom = new DOMDocument;
-            if (!$dom->loadXML($reportXml, LIBXML_NONET)) {
-                self::logErrorAndThrow(RuntimeException::class, 'KoSIT-Report konnte nicht geparst werden.');
-            }
-        } finally {
-            libxml_clear_errors();
-            libxml_use_internal_errors($previous);
+            $dom = XmlLoader::load($reportXml);
+        } catch (MalformedXmlException) {
+            self::logErrorAndThrow(RuntimeException::class, 'KoSIT-Report konnte nicht geparst werden.');
         }
 
         $xpath = new DOMXPath($dom);
@@ -277,12 +267,6 @@ final class KositValidator implements ValidatorInterface {
         }
 
         return new ValidationResult($valid, $accepted, $messages, $scenarioName, $reportXml, $scenarioMatched);
-    }
-
-    private function createWorkDir(): string {
-        $dir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'erechnung_kosit_' . uniqid('', true);
-        Folder::create($dir, 0755, true);
-        return $dir;
     }
 
     private static function defaultRepositoryDir(): string {

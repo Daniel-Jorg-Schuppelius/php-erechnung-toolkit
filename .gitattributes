@@ -1,0 +1,21 @@
+# Nicht in das Composer-Archiv: Entwicklungsdateien, die eine Anwendung nicht
+# braucht. Zur Laufzeit gelesen und deshalb NICHT hier: data/ (Schemata und
+# Schematron), config/ und tools/kosit/validator.jar - bewacht von
+# tests/ArchiveContentTest.php.
+/.editorconfig                    export-ignore
+/.gitattributes                   export-ignore
+/.github                          export-ignore
+/.gitignore                       export-ignore
+/.gitleaks.toml                   export-ignore
+/.gitleaksignore                  export-ignore
+/.gitmodules                      export-ignore
+/.samples                         export-ignore
+/composer.lock                    export-ignore
+/docs                             export-ignore
+/installscript                    export-ignore
+/phpstan.neon.dist                export-ignore
+/phpunit.xml.dist                 export-ignore
+/pint.json                        export-ignore
+/scripts                          export-ignore
+/tests                            export-ignore
+/tools/generate_demo_invoice.php  export-ignore

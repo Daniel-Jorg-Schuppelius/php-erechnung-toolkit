@@ -134,6 +134,21 @@ class ZugferdPdfParserTest extends BaseTestCase {
         $this->assertNull($this->parser->parseXml('<?xml version="1.0"?><Katalog xmlns="urn:example:katalog"/>'));
     }
 
+    /** Hinweise des XML-Lesers und der Grund einer Ablehnung bleiben für den Aufrufer lesbar. */
+    public function test_notices_of_the_embedded_invoice_are_passed_on(): void {
+        $xml = $this->getSampleCiiXml();
+
+        $this->assertNotNull($this->parser->parseXml((string) preg_replace('~(<ram:InvoiceCurrencyCode>)EUR(</)~', '$1$2', $xml, 1, $replaced)));
+        $this->assertSame(1, $replaced);
+        $this->assertNotSame([], array_filter($this->parser->getNotices(), static fn (string $n): bool => str_contains($n, 'Belegwährung')));
+
+        $this->assertNull($this->parser->parseXml(str_replace('<ram:InvoiceCurrencyCode>EUR<', '<ram:InvoiceCurrencyCode>XYZ<', $xml)));
+        $this->assertSame(['Unsupported currency code XYZ in ram:InvoiceCurrencyCode.'], $this->parser->getNotices());
+
+        $this->assertNull($this->parser->parseString(''));
+        $this->assertSame([], $this->parser->getNotices());
+    }
+
     public function test_string_entry_points_reject_empty_content(): void {
         $this->assertFalse($this->parser->isZugferdPdfContent(''));
         $this->assertNull($this->parser->parseString(''));

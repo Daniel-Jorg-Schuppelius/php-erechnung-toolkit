@@ -16,13 +16,12 @@ use CommonToolkit\Enums\CurrencyCode;
 use CommonToolkit\Helper\Data\NumberHelper;
 use CommonToolkit\ValueObjects\Money;
 use DateTimeImmutable;
-use DOMDocument;
 use DOMElement;
 use DOMNode;
 use DOMXPath;
 use ERechnungToolkit\Entities\Bmecat\{BmecatArticle, BmecatCatalog, BmecatMime, BmecatPrice};
 use ERechnungToolkit\Enums\BmecatVersion;
-use ERechnungToolkit\Exceptions\MalformedXmlException;
+use ERechnungToolkit\Traits\ForeignXmlTrait;
 use ERRORToolkit\Traits\ErrorLog;
 use Exception;
 use InvalidArgumentException;
@@ -50,6 +49,7 @@ use RuntimeException;
  */
 final class BmecatParser {
     use ErrorLog;
+    use ForeignXmlTrait;
 
     /** Namespace-Präfix aller BMEcat-2005-Varianten (2005, 2005.1, 2005fd). */
     private const NS_2005_PREFIX = 'http://www.bmecat.org/bmecat/2005';
@@ -68,20 +68,8 @@ final class BmecatParser {
      * @throws RuntimeException Bei ungültigem XML, fremdem Wurzelelement oder unbekannter Version.
      */
     public function parse(string $xml): BmecatCatalog {
-        $dom = new DOMDocument;
-
-        $internalErrors = libxml_use_internal_errors(true);
-        // LIBXML_NONET: keine Netzzugriffe beim Laden (XXE-/SSRF-Härtung).
-        $loaded = $dom->loadXML($xml, LIBXML_NONET);
-        if (!$loaded) {
-            $errors = libxml_get_errors();
-            libxml_clear_errors();
-            libxml_use_internal_errors($internalErrors);
-            // Kein XML ist für Eingangskanäle Alltag (PDF oder Text unter XML-Namen) — der Aufrufer entscheidet über den Schweregrad.
-            $this->logInfo('Input is not well-formed XML', ['error' => isset($errors[0]) ? trim($errors[0]->message) : null]);
-            throw MalformedXmlException::fromLibxml($errors);
-        }
-        libxml_use_internal_errors($internalErrors);
+        // BMEcat 1.2 ist über eine DTD spezifiziert, der Verweis darauf gehört zum Format.
+        $dom = $this->loadForeignXml($xml, externalDtdAllowed: true);
 
         $root = $dom->documentElement;
         if ($root === null || $root->localName !== 'BMECAT') {
@@ -249,9 +237,13 @@ final class BmecatParser {
      * PRICE_CURRENCY, sonst aus dem Katalog-Kopf, sonst EUR.
      */
     private function parsePrice(BmecatCatalog $catalog, DOMElement $priceNode): BmecatPrice {
-        $currency = CurrencyCode::tryFrom($this->text($priceNode, './/*[local-name()="PRICE_CURRENCY"]'))
+        $currencyText = strtoupper($this->text($priceNode, './/*[local-name()="PRICE_CURRENCY"]'));
+        $currency = CurrencyCode::tryFrom($currencyText)
             ?? $catalog->getCurrency()
             ?? CurrencyCode::Euro;
+        if ($currencyText !== '' && $currency->value !== $currencyText) {
+            $catalog->addWarning(sprintf('line %d: unknown PRICE_CURRENCY, price is read as %s.', $priceNode->getLineNo(), $currency->value));
+        }
 
         $priceType = trim($priceNode->getAttribute('price_type'));
 

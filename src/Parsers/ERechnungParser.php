@@ -21,7 +21,9 @@ use DOMNode;
 use DOMXPath;
 use ERechnungToolkit\Entities\{AllowanceCharge, Document, InvoiceLine, MonetaryTotal, Party, PaymentTerms, Period, PostalAddress, SupportingDocument, TaxSubtotal, TaxTotal};
 use ERechnungToolkit\Enums\{AllowanceChargeReasonCode, ERechnungProfile, InvoiceType, PaymentMeansCode, TaxCategory, UnitCode};
-use ERechnungToolkit\Exceptions\{MalformedXmlException, UnsupportedFormatException};
+use ERechnungToolkit\Exceptions\UnsupportedFormatException;
+use ERechnungToolkit\Helper\{DecimalText, LineAmountCalculator};
+use ERechnungToolkit\Traits\{CodeReadingTrait, ForeignXmlTrait};
 use ERRORToolkit\Traits\ErrorLog;
 use Exception;
 use InvalidArgumentException;
@@ -36,7 +38,10 @@ use RuntimeException;
  * - ZUGFeRD 1.0 (CrossIndustryDocument, 2014) - read-only legacy dialect of CII
  */
 final class ERechnungParser {
+    use CodeReadingTrait;
     use ErrorLog;
+    use ForeignXmlTrait;
+
     private const UBL_NS = 'urn:oasis:names:specification:ubl:schema:xsd:Invoice-2';
     private const UBL_CN_NS = 'urn:oasis:names:specification:ubl:schema:xsd:CreditNote-2';
     private const CAC_NS = 'urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2';
@@ -86,15 +91,19 @@ final class ERechnungParser {
         'lineSummation' => 'ram:SpecifiedTradeSettlementMonetarySummation',
     ];
 
+    /** Kategorien aus ZUGFeRD 1.0 (UNCL5305 samt IC) und ihr Gegenstück: ermäßigt und erhöht sind S mit eigenem Satz. */
+    private const ZF1_TAX_CATEGORIES = [
+        'IC' => TaxCategory::INTRA_COMMUNITY,
+        'AA' => TaxCategory::STANDARD,
+        'H' => TaxCategory::STANDARD,
+    ];
+
     private DOMDocument $dom;
     private DOMXPath $xpath;
     private bool $isUbl = false;
     private bool $isCii = false;
     private bool $isZugferd1 = false;
     private bool $isCreditNote = false;
-
-    /** @var list<string> */
-    private array $notices = [];
 
     private int $embeddedAttachments = 0;
 
@@ -107,14 +116,6 @@ final class ERechnungParser {
         private readonly ?int $maxAttachments = null,
     ) {}
 
-    /**
-     * Hinweise des letzten parse()-Laufs, etwa Anhänge über den Grenzen.
-     *
-     * @return list<string>
-     */
-    public function getNotices(): array {
-        return $this->notices;
-    }
     /** @var array<string, string> */
     private array $cii = self::CII_PATHS;
 
@@ -124,25 +125,7 @@ final class ERechnungParser {
     public function parse(string $xml): Document {
         $this->notices = [];
         $this->embeddedAttachments = 0;
-        $this->dom = new DOMDocument;
-
-        // Suppress warnings and handle errors properly
-        $internalErrors = libxml_use_internal_errors(true);
-        $loaded = $this->dom->loadXML($xml, LIBXML_NONET);
-
-        if (!$loaded) {
-            $errors = libxml_get_errors();
-            libxml_clear_errors();
-            libxml_use_internal_errors($internalErrors);
-
-            // Kein XML ist für Eingangskanäle Alltag (PDF oder Text unter XML-Namen) — der Aufrufer entscheidet über den Schweregrad.
-
-            $this->logInfo('Input is not well-formed XML', ['error' => isset($errors[0]) ? trim($errors[0]->message) : null]);
-
-            throw MalformedXmlException::fromLibxml($errors);
-        }
-
-        libxml_use_internal_errors($internalErrors);
+        $this->dom = $this->loadForeignXml($xml);
 
         $this->detectFormat();
         $this->setupXPath();
@@ -252,8 +235,10 @@ final class ERechnungParser {
             : $this->getUblValue("{$root}/cbc:InvoiceTypeCode");
         $invoiceType = InvoiceType::fromCode($typeCode ?? '') ?? InvoiceType::INVOICE;
 
-        $currencyCode = $this->getUblValue("{$root}/cbc:DocumentCurrencyCode");
-        $currency = CurrencyCode::tryFrom($currencyCode ?? '') ?? CurrencyCode::Euro;
+        $currency = $this->readCurrency($this->getUblValue("{$root}/cbc:DocumentCurrencyCode"), 'cbc:DocumentCurrencyCode', [
+            $this->attribute($this->firstNode("{$root}/cac:LegalMonetaryTotal/cbc:PayableAmount"), 'currencyID'),
+            $this->attribute($this->firstNode("{$root}/cac:LegalMonetaryTotal/cbc:TaxExclusiveAmount"), 'currencyID'),
+        ]);
 
         $profileId = $this->getUblValue("{$root}/cbc:CustomizationID");
         $profile = $this->detectProfile($profileId);
@@ -365,8 +350,10 @@ final class ERechnungParser {
         $profileId = $this->getCiiValue("{$root}/{$p['context']}/ram:GuidelineSpecifiedDocumentContextParameter/ram:ID");
         $profile = $this->detectProfile($profileId);
 
-        $currencyCode = $this->getCiiValue("{$settlement}/ram:InvoiceCurrencyCode");
-        $currency = CurrencyCode::tryFrom($currencyCode ?? '') ?? CurrencyCode::Euro;
+        $currency = $this->readCurrency($this->getCiiValue("{$settlement}/ram:InvoiceCurrencyCode"), 'ram:InvoiceCurrencyCode', [
+            $this->attribute($this->firstNode("{$settlement}/{$this->cii['summation']}/ram:TaxTotalAmount"), 'currencyID'),
+            $this->attribute($this->firstNode("{$settlement}/{$this->cii['summation']}/ram:GrandTotalAmount"), 'currencyID'),
+        ]);
 
         // Seller
         $seller = $this->parseCiiParty("{$agreement}/ram:SellerTradeParty");
@@ -626,7 +613,7 @@ final class ERechnungParser {
             reason: $reason,
             baseAmount: Money::ofNullable($baseAmount, $currency),
             percentage: $percentage !== null ? (float) $percentage : null,
-            taxCategory: $taxCategoryCode ? TaxCategory::tryFrom($taxCategoryCode) : null,
+            taxCategory: $this->taxCategory($taxCategoryCode, 'Rabatt oder Zuschlag'),
             taxPercent: $taxPercent !== null ? (float) $taxPercent : null
         );
     }
@@ -636,22 +623,15 @@ final class ERechnungParser {
 
         $qtyTag = $this->isCreditNote ? 'cbc:CreditedQuantity' : 'cbc:InvoicedQuantity';
         $qtyNode = $this->firstNode($qtyTag, $node);
-        $quantity = 0.0;
-        $unitCode = UnitCode::PIECE;
-        if ($qtyNode !== null) {
-            $quantity = (float) $qtyNode->textContent;
-            if ($qtyNode instanceof \DOMElement) {
-                $unitCodeStr = $qtyNode->getAttribute('unitCode');
-                $unitCode = UnitCode::tryFrom($unitCodeStr) ?? UnitCode::PIECE;
-            }
-        }
+        $quantity = $this->readQuantity($qtyNode?->textContent, $id);
+        $unitCode = $qtyNode !== null ? $this->readUnitCode($this->attribute($qtyNode, 'unitCode'), $id) : UnitCode::PIECE;
 
         $netAmount = $this->money($this->getNodeValue($node, 'cbc:LineExtensionAmount'), $currency);
 
         $itemName = $this->getNodeValue($node, 'cac:Item/cbc:Name') ?? '';
         $itemDescription = $this->getNodeValue($node, 'cac:Item/cbc:Description');
 
-        $unitPrice = $this->money($this->getNodeValue($node, 'cac:Price/cbc:PriceAmount'), $currency);
+        $unitPrice = $this->unitPrice($this->getNodeValue($node, 'cac:Price/cbc:PriceAmount'), $currency);
 
         $taxCategoryCode = $this->getNodeValue($node, 'cac:Item/cac:ClassifiedTaxCategory/cbc:ID');
         $taxPercent = (float) ($this->getNodeValue($node, 'cac:Item/cac:ClassifiedTaxCategory/cbc:Percent') ?? '0');
@@ -666,12 +646,13 @@ final class ERechnungParser {
             netAmount: $netAmount,
             itemName: $itemName,
             unitPrice: $unitPrice,
-            taxCategory: TaxCategory::tryFrom($taxCategoryCode ?? 'S') ?? TaxCategory::STANDARD,
+            taxCategory: $this->taxCategory($taxCategoryCode, "Position {$id}") ?? $this->missingTaxCategory("Position {$id}"),
             taxPercent: $taxPercent,
             itemDescription: $itemDescription,
             sellersItemId: $sellersItemId,
             buyersItemId: $buyersItemId,
             note: $this->getNodeValue($node, 'cbc:Note'),
+            baseQuantity: $this->baseQuantity($this->getNodeValue($node, 'cac:Price/cbc:BaseQuantity'), $id),
             accountingCost: $this->getNodeValue($node, 'cbc:AccountingCost'),
             period: $this->ublPeriod($this->firstNode('cac:InvoicePeriod', $node)),
             objectIdentifier: $this->getNodeValue($node, "cac:DocumentReference[cbc:DocumentTypeCode='130']/cbc:ID"),
@@ -704,7 +685,7 @@ final class ERechnungParser {
             $subtotals[] = new TaxSubtotal(
                 taxableAmount: $taxableAmount,
                 taxAmount: $taxAmount,
-                category: TaxCategory::tryFrom($categoryCode ?? 'S') ?? TaxCategory::STANDARD,
+                category: $this->taxCategory($categoryCode, 'Steueraufschlüsselung') ?? $this->missingTaxCategory('Steueraufschlüsselung'),
                 percent: $percent,
                 exemptionReason: $this->getNodeValue($subNode, 'cac:TaxCategory/cbc:TaxExemptionReason'),
                 exemptionReasonCode: $this->getNodeValue($subNode, 'cac:TaxCategory/cbc:TaxExemptionReasonCode')
@@ -863,31 +844,23 @@ final class ERechnungParser {
         $itemName = $this->firstText('ram:SpecifiedTradeProduct/ram:Name', $node) ?? '';
         $itemDescription = $this->firstText('ram:SpecifiedTradeProduct/ram:Description', $node);
 
-        $quantity = 0.0;
-        $unitCode = UnitCode::PIECE;
         $qtyNode = $this->firstNode("{$this->cii['lineDelivery']}/ram:BilledQuantity", $node);
-        if ($qtyNode !== null) {
-            $quantity = (float) $qtyNode->textContent;
-            if ($qtyNode instanceof \DOMElement) {
-                $unitCode = UnitCode::tryFrom($qtyNode->getAttribute('unitCode')) ?? UnitCode::PIECE;
-            }
-        }
+        $quantity = $this->readQuantity($qtyNode?->textContent, $id);
+        $unitCode = $qtyNode !== null ? $this->readUnitCode($this->attribute($qtyNode, 'unitCode'), $id) : UnitCode::PIECE;
 
-        $unitPrice = $this->money(
-            $this->firstText("{$this->cii['lineAgreement']}/ram:NetPriceProductTradePrice/ram:ChargeAmount", $node),
-            $currency
-        );
+        $netPrice = "{$this->cii['lineAgreement']}/ram:NetPriceProductTradePrice";
+        $unitPrice = $this->unitPrice($this->firstText("{$netPrice}/ram:ChargeAmount", $node), $currency);
 
         $netAmount = $this->money(
             $this->firstText("{$this->cii['lineSettlement']}/{$this->cii['lineSummation']}/ram:LineTotalAmount", $node),
             $currency
         );
 
-        $taxCategoryCode = 'S';
+        $taxCategoryCode = null;
         $taxPercent = 0.0;
         $taxNode = $this->firstNode("{$this->cii['lineSettlement']}/ram:ApplicableTradeTax", $node);
         if ($taxNode !== null) {
-            $taxCategoryCode = $this->firstText('ram:CategoryCode', $taxNode) ?? 'S';
+            $taxCategoryCode = $this->firstText('ram:CategoryCode', $taxNode);
             $taxPercent = (float) ($this->firstText($this->cii['percent'], $taxNode) ?? '0');
         }
 
@@ -900,10 +873,11 @@ final class ERechnungParser {
             netAmount: $netAmount,
             itemName: $itemName,
             unitPrice: $unitPrice,
-            taxCategory: TaxCategory::tryFrom($taxCategoryCode) ?? TaxCategory::STANDARD,
+            taxCategory: $this->taxCategory($taxCategoryCode, "Position {$id}") ?? $this->missingTaxCategory("Position {$id}"),
             taxPercent: $taxPercent,
             itemDescription: $itemDescription,
             sellersItemId: $sellersItemId,
+            baseQuantity: $this->baseQuantity($this->firstText("{$netPrice}/ram:BasisQuantity", $node), $id),
             period: $this->isZugferd1 ? null : $this->ciiPeriod($this->firstNode("{$this->cii['lineSettlement']}/ram:BillingSpecifiedPeriod", $node)),
             objectIdentifier: $this->isZugferd1 ? null : $this->getNodeValue($node, "{$this->cii['lineSettlement']}/ram:AdditionalReferencedDocument[ram:TypeCode='130']/ram:IssuerAssignedID"),
             objectIdentifierScheme: $this->isZugferd1 ? null : $this->getNodeValue($node, "{$this->cii['lineSettlement']}/ram:AdditionalReferencedDocument[ram:TypeCode='130']/ram:ReferenceTypeCode")
@@ -937,7 +911,7 @@ final class ERechnungParser {
             reason: $this->getNodeValue($node, 'ram:Reason'),
             baseAmount: Money::ofNullable($this->getNodeValue($node, 'ram:BasisAmount'), $currency),
             percentage: $percentage !== null ? (float) $percentage : null,
-            taxCategory: $taxCategoryCode ? TaxCategory::tryFrom($taxCategoryCode) : null,
+            taxCategory: $this->taxCategory($taxCategoryCode, 'Rabatt oder Zuschlag'),
             taxPercent: $taxPercent !== null ? (float) $taxPercent : null
         );
     }
@@ -957,7 +931,7 @@ final class ERechnungParser {
             $subtotals[] = new TaxSubtotal(
                 taxableAmount: $taxableAmount,
                 taxAmount: $taxAmount,
-                category: TaxCategory::tryFrom($categoryCode ?? 'S') ?? TaxCategory::STANDARD,
+                category: $this->taxCategory($categoryCode, 'Steueraufschlüsselung') ?? $this->missingTaxCategory('Steueraufschlüsselung'),
                 percent: $percent,
                 exemptionReason: $this->getNodeValue($taxNode, 'ram:ExemptionReason'),
                 exemptionReasonCode: $this->getNodeValue($taxNode, 'ram:ExemptionReasonCode')
@@ -984,6 +958,27 @@ final class ERechnungParser {
     }
 
     // === Common Helpers ===
+
+    /** Steuerkategorie; null, wenn keine angegeben ist. ZUGFeRD 1.0 kannte Codes, die EN 16931 anders schreibt. */
+    private function taxCategory(?string $code, string $place): TaxCategory|string|null {
+        if ($code === null || $code === '') {
+            return null;
+        }
+        $current = $this->isZugferd1 ? (self::ZF1_TAX_CATEGORIES[strtoupper($code)] ?? null) : null;
+        if ($current !== null) {
+            $this->notices[] = "{$place}: Steuerkategorie aus ZUGFeRD 1.0 als {$current->value} gelesen.";
+
+            return $current;
+        }
+
+        return $this->readTaxCategory($code, $place);
+    }
+
+    private function missingTaxCategory(string $place): TaxCategory {
+        $this->notices[] = "{$place}: Steuerkategorie fehlt, als S gelesen.";
+
+        return TaxCategory::STANDARD;
+    }
 
     /**
      * Rechnungszeitraum (BG-14), Objektkennung (BT-18) und Unterlagen (BG-24) aus UBL.
@@ -1140,6 +1135,25 @@ final class ERechnungParser {
      */
     private function money(?string $value, CurrencyCode $currency): Money {
         return Money::ofNullable($value, $currency) ?? Money::zero($currency);
+    }
+
+    /**
+     * Einzelpreis (BT-146) mit den Stellen der Quelle (fehlendes Element = 0).
+     */
+    private function unitPrice(?string $value, CurrencyCode $currency): Money {
+        return LineAmountCalculator::unitPriceOrNull($value, $currency) ?? Money::zero($currency);
+    }
+
+    /**
+     * Preisbasismenge (BT-149) einer Position; unbrauchbar heißt: der Preis gilt je Einheit, mit Hinweis.
+     */
+    private function baseQuantity(?string $value, string $lineId): ?float {
+        $quantity = DecimalText::parseBaseQuantity($value);
+        if ($quantity === null && $value !== null && $value !== '') {
+            $this->notices[] = "Position {$lineId}: Preisbasismenge nicht lesbar oder nicht größer als 0, der Preis gilt je Einheit.";
+        }
+
+        return $quantity;
     }
 
     private function getNodeValue(DOMElement $node, string $xpath): ?string {

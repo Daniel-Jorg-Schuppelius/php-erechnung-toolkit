@@ -18,8 +18,8 @@ use DOMNode;
 use DOMXPath;
 use ERechnungToolkit\Entities\SupportingDocument;
 use ERechnungToolkit\Enums\{AugmentFailure, ERechnungProfile, ERechnungSyntax};
-use ERechnungToolkit\Exceptions\AugmentException;
-use ERechnungToolkit\Helper\SupportingDocumentXml;
+use ERechnungToolkit\Exceptions\{AugmentException, MalformedXmlException};
+use ERechnungToolkit\Helper\{SupportingDocumentXml, XmlLoader};
 use ERechnungToolkit\Validators\{DocumentRulesValidator, ValidationMessage};
 use ERRORToolkit\Traits\ErrorLog;
 
@@ -345,28 +345,19 @@ final class SupportingDocumentAugmenter {
     }
 
     /**
-     * Lädt ohne Netz und ohne Entity-Ersetzung; Leerraum bleibt, nichts wird umformatiert.
+     * Lädt über {@see XmlLoader}; Leerraum bleibt, nichts wird umformatiert.
      */
     private function load(string $xml): DOMDocument {
         $dom = new DOMDocument;
         $dom->preserveWhiteSpace = true;
         $dom->formatOutput = false;
 
-        $previous = libxml_use_internal_errors(true);
+        // Ohne Protokoll: detectSyntax() und isSigned() prüfen auch Eingaben, die gar kein XML sind.
         try {
-            $loaded = trim($xml) !== '' && $dom->loadXML($xml, LIBXML_NONET);
-            $error = libxml_get_errors()[0] ?? null;
-        } finally {
-            libxml_clear_errors();
-            libxml_use_internal_errors($previous);
+            return XmlLoader::load($xml, $dom);
+        } catch (MalformedXmlException $e) {
+            throw new AugmentException(AugmentFailure::INVALID_XML, 'Kein verwertbares XML: ' . $e->getMessage());
         }
-
-        if (!$loaded || $dom->documentElement === null) {
-            // Ohne Protokoll: detectSyntax() und isSigned() prüfen auch Eingaben, die gar kein XML sind.
-            throw new AugmentException(AugmentFailure::INVALID_XML, 'Kein wohlgeformtes XML' . ($error !== null ? ': ' . trim($error->message) : '') . '.');
-        }
-
-        return $dom;
     }
 
     private function loadOrNull(string $xml): ?DOMDocument {

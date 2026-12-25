@@ -14,6 +14,7 @@ namespace ERechnungToolkit\Generators;
 
 use ERechnungToolkit\Entities\Order;
 use ERechnungToolkit\Enums\OrderXProfile;
+use ERechnungToolkit\Helper\DecimalText;
 use ERRORToolkit\Traits\ErrorLog;
 
 /**
@@ -129,8 +130,8 @@ final class OrderXPdfGenerator {
                     . '<td style="text-align:right">%s %s</td><td style="text-align:right">%s %s</td></tr>',
                 htmlspecialchars($line->getId()),
                 htmlspecialchars($line->getItemName()),
-                number_format($line->getQuantity(), 2, ',', '.'),
-                htmlspecialchars($line->getUnitCode()->value),
+                DecimalText::german($line->getQuantity(), 2),
+                htmlspecialchars($line->getUnitCodeValue()),
                 $line->getUnitPrice()->format(false),
                 $currency,
                 $line->getNetAmount()->format(false),

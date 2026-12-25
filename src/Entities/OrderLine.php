@@ -15,6 +15,8 @@ namespace ERechnungToolkit\Entities;
 use CommonToolkit\Enums\CurrencyCode;
 use CommonToolkit\ValueObjects\Money;
 use ERechnungToolkit\Enums\{TaxCategory, UnitCode};
+use ERechnungToolkit\Helper\LineAmountCalculator;
+use ERechnungToolkit\Traits\HasUnitCodeTrait;
 
 /**
  * Order Line for a UBL Order (Peppol BIS Order / XBestellung).
@@ -24,7 +26,9 @@ use ERechnungToolkit\Enums\{TaxCategory, UnitCode};
  * quantity and the expected price; the tax breakdown is settled on the invoice.
  */
 final class OrderLine {
-    private UnitCode $unitCode;
+    use HasUnitCodeTrait;
+
+    private ?string $taxCategoryCode;
 
     public function __construct(
         private string $id,
@@ -38,15 +42,15 @@ final class OrderLine {
         private ?string $buyersItemId = null,
         private ?string $standardItemId = null,
         private ?string $standardItemScheme = null,
-        private ?TaxCategory $taxCategory = null,
+        TaxCategory|string|null $taxCategory = null,
         private ?float $taxPercent = null,
         private ?string $note = null,
         private ?float $baseQuantity = null,
         private ?bool $partialDeliveryAllowed = null
     ) {
-        $this->unitCode = is_string($unitCode)
-            ? (UnitCode::tryFrom($unitCode) ?? UnitCode::PIECE)
-            : $unitCode;
+        $this->assignUnitCode($unitCode);
+        $this->taxCategoryCode = TaxCategory::codeOf($taxCategory);
+        $this->netAmount = LineAmountCalculator::amount($netAmount);
     }
 
     public function getId(): string {
@@ -55,10 +59,6 @@ final class OrderLine {
 
     public function getQuantity(): float {
         return $this->quantity;
-    }
-
-    public function getUnitCode(): UnitCode {
-        return $this->unitCode;
     }
 
     public function getNetAmount(): Money {
@@ -97,8 +97,14 @@ final class OrderLine {
         return $this->standardItemScheme;
     }
 
+    /** Steuerkategorie als Enum; null auch bei einem Code ohne eigenen Fall, siehe {@see getTaxCategoryCode()}. */
     public function getTaxCategory(): ?TaxCategory {
-        return $this->taxCategory;
+        return TaxCategory::tryFrom((string) $this->taxCategoryCode);
+    }
+
+    /** Code der Steuerkategorie, wie er gelesen oder angegeben wurde. */
+    public function getTaxCategoryCode(): ?string {
+        return $this->taxCategoryCode;
     }
 
     public function getTaxPercent(): ?float {
@@ -126,17 +132,19 @@ final class OrderLine {
         string $itemName,
         float $quantity,
         Money $unitPrice,
-        UnitCode $unitCode = UnitCode::PIECE,
-        ?string $sellersItemId = null
+        UnitCode|string $unitCode = UnitCode::PIECE,
+        ?string $sellersItemId = null,
+        ?float $baseQuantity = null
     ): self {
         return new self(
             id: $id,
             quantity: $quantity,
             unitCode: $unitCode,
-            netAmount: $unitPrice->times($quantity),
+            netAmount: LineAmountCalculator::netAmount($unitPrice, $quantity, $baseQuantity),
             itemName: $itemName,
             unitPrice: $unitPrice,
-            sellersItemId: $sellersItemId
+            sellersItemId: $sellersItemId,
+            baseQuantity: $baseQuantity
         );
     }
 }

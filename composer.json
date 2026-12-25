@@ -33,7 +33,7 @@
     "source": "https://github.com/Daniel-Jorg-Schuppelius/php-erechnung-toolkit"
   },
   "require": {
-    "php": ">=8.2 <8.6",
+    "php": ">=8.2 <8.7",
     "ext-dom": "*",
     "ext-libxml": "*",
     "dschuppelius/php-common-toolkit": "^2.18",

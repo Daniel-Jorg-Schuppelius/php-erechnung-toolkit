@@ -19,7 +19,7 @@ use DOMNode;
 use DOMXPath;
 use ERechnungToolkit\Entities\{DespatchAdvice, DespatchLine, Party, PostalAddress};
 use ERechnungToolkit\Enums\UnitCode;
-use ERechnungToolkit\Exceptions\MalformedXmlException;
+use ERechnungToolkit\Traits\{CodeReadingTrait, ForeignXmlTrait};
 use ERRORToolkit\Traits\ErrorLog;
 use Exception;
 use InvalidArgumentException;
@@ -32,7 +32,9 @@ use RuntimeException;
  * {@see DespatchAdvice} entity.
  */
 final class DespatchAdviceParser {
+    use CodeReadingTrait;
     use ErrorLog;
+    use ForeignXmlTrait;
 
     private const DA_NS = 'urn:oasis:names:specification:ubl:schema:xsd:DespatchAdvice-2';
     private const CAC_NS = 'urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2';
@@ -45,19 +47,8 @@ final class DespatchAdviceParser {
      * Parses a UBL Despatch Advice from an XML string.
      */
     public function parse(string $xml): DespatchAdvice {
-        $this->dom = new DOMDocument;
-
-        $internalErrors = libxml_use_internal_errors(true);
-        $loaded = $this->dom->loadXML($xml, LIBXML_NONET);
-        if (!$loaded) {
-            $errors = libxml_get_errors();
-            libxml_clear_errors();
-            libxml_use_internal_errors($internalErrors);
-            // Kein XML ist für Eingangskanäle Alltag (PDF oder Text unter XML-Namen) — der Aufrufer entscheidet über den Schweregrad.
-            $this->logInfo('Input is not well-formed XML', ['error' => isset($errors[0]) ? trim($errors[0]->message) : null]);
-            throw MalformedXmlException::fromLibxml($errors);
-        }
-        libxml_use_internal_errors($internalErrors);
+        $this->notices = [];
+        $this->dom = $this->loadForeignXml($xml);
 
         $root = $this->dom->documentElement;
         if ($root === null || $root->namespaceURI !== self::DA_NS || $root->localName !== 'DespatchAdvice') {
@@ -168,16 +159,10 @@ final class DespatchAdviceParser {
     private function parseLine(DOMElement $node): DespatchLine {
         $id = $this->getNodeValue($node, 'cbc:ID') ?? '';
 
-        $quantity = 0.0;
-        $unitCode = UnitCode::PIECE;
         $qtyNodes = $this->xpath->query('cbc:DeliveredQuantity', $node);
         $qtyNode = $qtyNodes !== false ? $qtyNodes->item(0) : null;
-        if ($qtyNode instanceof DOMNode) {
-            $quantity = (float) $qtyNode->textContent;
-            if ($qtyNode instanceof DOMElement) {
-                $unitCode = UnitCode::tryFrom($qtyNode->getAttribute('unitCode')) ?? UnitCode::PIECE;
-            }
-        }
+        $quantity = $this->readQuantity($this->getNodeValue($node, 'cbc:DeliveredQuantity'), $id);
+        $unitCode = $qtyNode instanceof DOMElement ? $this->readUnitCode($qtyNode->getAttribute('unitCode'), $id) : UnitCode::PIECE;
 
         $backorderValue = $this->getNodeValue($node, 'cbc:BackorderQuantity');
 
@@ -190,7 +175,7 @@ final class DespatchAdviceParser {
             itemDescription: $this->getNodeValue($node, 'cac:Item/cbc:Description'),
             sellersItemId: $this->getNodeValue($node, 'cac:Item/cac:SellersItemIdentification/cbc:ID'),
             buyersItemId: $this->getNodeValue($node, 'cac:Item/cac:BuyersItemIdentification/cbc:ID'),
-            backorderQuantity: $backorderValue !== null ? (float) $backorderValue : null,
+            backorderQuantity: $backorderValue !== null ? $this->readQuantity($backorderValue, $id) : null,
             backorderReason: $this->getNodeValue($node, 'cbc:BackorderReason'),
             note: $this->getNodeValue($node, 'cbc:Note')
         );

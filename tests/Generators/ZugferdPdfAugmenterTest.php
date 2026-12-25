@@ -275,7 +275,7 @@ class ZugferdPdfAugmenterTest extends BaseTestCase {
         $key = openssl_pkey_new(['private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA]);
         $this->assertNotFalse($key);
         $csr = openssl_csr_new(['commonName' => 'Test Signer'], $key);
-        $this->assertNotFalse($csr);
+        $this->assertInstanceOf(\OpenSSLCertificateSigningRequest::class, $csr);
         $cert = openssl_csr_sign($csr, null, $key, 1);
         $this->assertNotFalse($cert);
         openssl_x509_export($cert, $certPem);

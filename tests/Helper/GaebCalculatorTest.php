@@ -15,7 +15,7 @@ namespace Tests\Helper;
 use CommonToolkit\Enums\CurrencyCode;
 use CommonToolkit\ValueObjects\Money;
 use ERechnungToolkit\Entities\Gaeb\{GaebBoq, GaebItem, GaebSection, GaebTotals};
-use ERechnungToolkit\Enums\GaebItemType;
+use ERechnungToolkit\Enums\{GaebItemType, GaebMarkupType};
 use ERechnungToolkit\Helper\Gaeb\GaebCalculator;
 use Tests\Contracts\BaseTestCase;
 
@@ -69,6 +69,26 @@ class GaebCalculatorTest extends BaseTestCase {
         $item = $this->item('001.0020', quantity: '1000.000', unitPrice: '0.0015');
 
         $this->assertSame('1.50', $this->calculator->itemTotal($item)?->getAmount());
+    }
+
+    /** 1,124 x 0,0400 sind 0,04496, also 0,04 - nicht erst 0,0450 und dann 0,05. */
+    public function test_item_total_is_rounded_once(): void {
+        $item = $this->item('001.0025', quantity: '1.124', unitPrice: '0.0400');
+
+        $this->assertSame('0.04', $this->calculator->itemTotal($item)?->getAmount());
+    }
+
+    /** 0,42 % auf 3,57 sind 0,014994, also 0,01 - nicht erst 0,0150 und dann 0,02. */
+    public function test_markup_amount_is_rounded_once(): void {
+        $markup = new GaebItem(
+            reference: '001.0060',
+            type: GaebItemType::Markup,
+            markupType: GaebMarkupType::AllInCategory,
+            unitPrice: $this->money('0.4200')
+        );
+        $boq = new GaebBoq(items: [$this->item('001.0010', quantity: '1.000', unitPrice: '3.5700'), $markup]);
+
+        $this->assertSame('0.01', $this->calculator->markupAmount($boq, $markup)->getAmount());
     }
 
     /** Ein gelieferter Gesamtbetrag gilt, wird aber auf die Währungsstellen gebracht. */

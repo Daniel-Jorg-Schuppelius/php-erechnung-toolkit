@@ -17,6 +17,7 @@ use DateTimeImmutable;
 use DOMDocument;
 use DOMElement;
 use ERechnungToolkit\Entities\Party;
+use ERechnungToolkit\Helper\DecimalText;
 
 /**
  * Shared building blocks of the openTRANS 2.1 generators (ORDER,
@@ -151,13 +152,11 @@ trait OpenTransWriterTrait {
             return $value->getAmount();
         }
 
-        return number_format((float) ($value ?? 0), 2, '.', '');
+        return DecimalText::format($value ?? 0);
     }
 
     /** Quantity without trailing zeros (e.g. 5.0 -> "5", 1.5 -> "1.5"). */
     private function number(float $value): string {
-        $formatted = rtrim(rtrim(number_format($value, 4, '.', ''), '0'), '.');
-
-        return $formatted === '' ? '0' : $formatted;
+        return DecimalText::format($value, 0);
     }
 }

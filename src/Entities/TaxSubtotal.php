@@ -24,14 +24,18 @@ use ERechnungToolkit\Enums\TaxCategory;
  * float rounding used to break BR-CO-14/BR-S-09 (sum of subtotals vs. total).
  */
 final class TaxSubtotal {
+    private string $categoryCode;
+
     public function __construct(
         private Money $taxableAmount,
         private Money $taxAmount,
-        private TaxCategory $category,
+        TaxCategory|string $category,
         private float $percent,
         private ?string $exemptionReason = null,
         private ?string $exemptionReasonCode = null
-    ) {}
+    ) {
+        $this->categoryCode = TaxCategory::codeOf($category) ?? TaxCategory::STANDARD->value;
+    }
 
     public function getTaxableAmount(): Money {
         return $this->taxableAmount;
@@ -45,8 +49,14 @@ final class TaxSubtotal {
         return $this->taxableAmount->getCurrency();
     }
 
+    /** Steuerkategorie (BT-118) als Enum; ein Code ohne eigenen Fall zählt hier als S, siehe {@see getCategoryCode()}. */
     public function getCategory(): TaxCategory {
-        return $this->category;
+        return TaxCategory::tryFrom($this->categoryCode) ?? TaxCategory::STANDARD;
+    }
+
+    /** Code der Steuerkategorie (BT-118), wie er gelesen oder angegeben wurde. */
+    public function getCategoryCode(): string {
+        return $this->categoryCode;
     }
 
     public function getPercent(): float {
@@ -65,7 +75,7 @@ final class TaxSubtotal {
      * Returns true if this is a zero-rate or exempt category.
      */
     public function isExempt(): bool {
-        return !$this->category->isTaxable() || $this->percent === 0.0;
+        return !$this->getCategory()->isTaxable() || $this->percent === 0.0;
     }
 
     /**

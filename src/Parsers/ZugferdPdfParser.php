@@ -14,7 +14,7 @@ namespace ERechnungToolkit\Parsers;
 
 use CommonToolkit\Helper\FileSystem\File;
 use ERechnungToolkit\Entities\Document;
-use ERechnungToolkit\Exceptions\{MalformedXmlException, UnsupportedFormatException};
+use ERechnungToolkit\Exceptions\{MalformedXmlException, UnsupportedCodeException, UnsupportedFormatException};
 use ERRORToolkit\Traits\ErrorLog;
 use Throwable;
 
@@ -41,6 +41,19 @@ final class ZugferdPdfParser {
 
     /** @var \PDFToolkit\Readers\ZugferdReader|null */
     private ?object $reader = null;
+
+    /** @var list<string> */
+    private array $notices = [];
+
+    /**
+     * Hinweise des letzten Laufs: die des {@see ERechnungParser::getNotices()}
+     * und der Grund, wenn ein nicht abbildbarer Code das Lesen verhindert hat.
+     *
+     * @return list<string>
+     */
+    public function getNotices(): array {
+        return $this->notices;
+    }
 
     /**
      * Prüft ob das PDF-Toolkit verfügbar ist.
@@ -80,6 +93,7 @@ final class ZugferdPdfParser {
      * @return Document|null Das geparste Document oder null bei Fehler
      */
     public function parseFile(string $pdfPath): ?Document {
+        $this->notices = [];
         $xml = $this->extractXml($pdfPath);
 
         if ($xml === null) {
@@ -159,6 +173,7 @@ final class ZugferdPdfParser {
      * @return Document|null Das geparste Document oder null
      */
     public function parseString(string $pdfContent): ?Document {
+        $this->notices = [];
         if ($pdfContent === '' || !$this->isAvailable()) {
             return null;
         }
@@ -180,10 +195,18 @@ final class ZugferdPdfParser {
      * @return Document|null Das geparste Document oder null bei Fehler
      */
     public function parseXml(string $xml): ?Document {
+        $this->notices = [];
         $parser = new ERechnungParser;
 
         try {
-            return $parser->parse($xml);
+            $document = $parser->parse($xml);
+            $this->notices = $parser->getNotices();
+
+            return $document;
+        } catch (UnsupportedCodeException $e) {
+            $this->notices = [$e->getMessage()];
+
+            return $this->logWarningAndReturn(null, 'Embedded invoice uses an unsupported code', ['error' => $e->getMessage()]);
         } catch (UnsupportedFormatException|MalformedXmlException $e) {
             // Eingangskanäle liefern auch PDFs mit fremder oder kaputter XML unter Rechnungs-Dateinamen — kein Fehler, kein Stacktrace.
             return $this->logWarningAndReturn(null, 'Embedded XML is not a supported E-Rechnung format', ['error' => $e->getMessage()]);

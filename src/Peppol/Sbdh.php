@@ -17,6 +17,8 @@ use DateTimeInterface;
 use DateTimeZone;
 use DOMDocument;
 use DOMElement;
+use ERechnungToolkit\Exceptions\MalformedXmlException;
+use ERechnungToolkit\Helper\XmlLoader;
 use ERRORToolkit\Traits\ErrorLog;
 use InvalidArgumentException;
 use RuntimeException;
@@ -140,20 +142,15 @@ final class Sbdh {
         $dom->appendChild($root);
         $root->appendChild($this->buildHeader($dom));
 
-        $payload = new DOMDocument;
-        $previous = libxml_use_internal_errors(true);
         try {
-            // LIBXML_NONET: keine Netzzugriffe beim Laden (XXE-/SSRF-Härtung).
-            if (!$payload->loadXML($payloadXml, LIBXML_NONET) || $payload->documentElement === null) {
-                $this->logErrorAndThrow(InvalidArgumentException::class, 'Nutzlast konnte nicht als XML geladen werden.');
-            }
-        } finally {
-            libxml_clear_errors();
-            libxml_use_internal_errors($previous);
+            $payloadRoot = XmlLoader::load($payloadXml)->documentElement;
+        } catch (MalformedXmlException) {
+            $payloadRoot = null;
+        }
+        if ($payloadRoot === null) {
+            $this->logErrorAndThrow(InvalidArgumentException::class, 'Nutzlast konnte nicht als XML geladen werden.');
         }
 
-        /** @var DOMElement $payloadRoot */
-        $payloadRoot = $payload->documentElement;
         $imported = $dom->importNode($payloadRoot, true);
         $root->appendChild($imported);
 
@@ -360,19 +357,11 @@ final class Sbdh {
     }
 
     private static function loadDocument(string $xml): DOMDocument {
-        $dom = new DOMDocument;
-        $previous = libxml_use_internal_errors(true);
         try {
-            // LIBXML_NONET: keine Netzzugriffe beim Laden (XXE-/SSRF-Härtung).
-            if (!$dom->loadXML($xml, LIBXML_NONET)) {
-                throw new InvalidArgumentException('SBDH-XML konnte nicht geladen werden.');
-            }
-        } finally {
-            libxml_clear_errors();
-            libxml_use_internal_errors($previous);
+            return XmlLoader::load($xml);
+        } catch (MalformedXmlException $e) {
+            throw new InvalidArgumentException('SBDH-XML konnte nicht geladen werden.', previous: $e);
         }
-
-        return $dom;
     }
 
     private static function headerElement(DOMDocument $dom): DOMElement {

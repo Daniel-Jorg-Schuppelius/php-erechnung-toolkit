@@ -17,7 +17,7 @@ use CommonToolkit\ValueObjects\Money;
 use DateTimeImmutable;
 use DOMElement;
 use ERechnungToolkit\Entities\{Order, OrderLine};
-use ERechnungToolkit\Enums\UnitCode;
+use ERechnungToolkit\Helper\{DecimalText, LineAmountCalculator};
 use ERechnungToolkit\Traits\OpenTransReaderTrait;
 use ERRORToolkit\Traits\ErrorLog;
 
@@ -54,7 +54,7 @@ final class OpenTransOrderParser {
 
         $id = $this->getValue("{$info}/ot:ORDER_ID") ?? '';
         $issueDate = $this->getDate("{$info}/ot:ORDER_DATE") ?? new DateTimeImmutable('now');
-        $currency = CurrencyCode::tryFrom($this->getValue("{$info}/ot:CURRENCY") ?? 'EUR') ?? CurrencyCode::Euro;
+        $currency = $this->readCurrency($this->getValue("{$info}/ot:CURRENCY"), 'CURRENCY');
 
         $buyer = $this->readParty("{$info}/ot:PARTIES", 'buyer');
         $seller = $this->readParty("{$info}/ot:PARTIES", 'supplier');
@@ -80,10 +80,13 @@ final class OpenTransOrderParser {
 
     private function parseLine(DOMElement $node, CurrencyCode $currency): OrderLine {
         $id = $this->getNodeValue($node, 'ot:LINE_ITEM_ID') ?? '';
-        $quantity = (float) ($this->getNodeValue($node, 'ot:QUANTITY') ?? '0');
-        $unitCode = UnitCode::tryFrom($this->getNodeValue($node, 'bmecat:ORDER_UNIT') ?? '') ?? UnitCode::PIECE;
-        $unitPrice = Money::ofNullable($this->getNodeValue($node, 'ot:PRODUCT_PRICE_FIX/bmecat:PRICE_AMOUNT'), $currency) ?? Money::zero($currency);
-        $netAmount = Money::ofNullable($this->getNodeValue($node, 'ot:PRICE_LINE_AMOUNT'), $currency) ?? $unitPrice->times($quantity);
+        $quantity = $this->readQuantity($this->getNodeValue($node, 'ot:QUANTITY'), $id);
+        $unitCode = $this->readUnitCode($this->getNodeValue($node, 'bmecat:ORDER_UNIT'), $id);
+        $unitPrice = LineAmountCalculator::unitPriceOrNull($this->getNodeValue($node, 'ot:PRODUCT_PRICE_FIX/bmecat:PRICE_AMOUNT'), $currency)
+            ?? Money::zero($currency);
+        $baseQuantity = DecimalText::parseBaseQuantity($this->getNodeValue($node, 'ot:PRODUCT_PRICE_FIX/bmecat:PRICE_QUANTITY'));
+        $netAmount = Money::ofNullable($this->getNodeValue($node, 'ot:PRICE_LINE_AMOUNT'), $currency)
+            ?? LineAmountCalculator::netAmount($unitPrice, $quantity, $baseQuantity);
 
         return new OrderLine(
             id: $id,
@@ -96,7 +99,8 @@ final class OpenTransOrderParser {
             sellersItemId: $this->getNodeValue($node, 'ot:PRODUCT_ID/bmecat:SUPPLIER_PID'),
             buyersItemId: $this->getNodeValue($node, 'ot:PRODUCT_ID/bmecat:BUYER_PID'),
             standardItemId: $this->getNodeValue($node, 'ot:PRODUCT_ID/bmecat:INTERNATIONAL_PID'),
-            note: $this->getNodeValue($node, 'ot:REMARKS')
+            note: $this->getNodeValue($node, 'ot:REMARKS'),
+            baseQuantity: $baseQuantity
         );
     }
 }

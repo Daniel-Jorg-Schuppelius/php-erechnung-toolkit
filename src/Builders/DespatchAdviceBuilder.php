@@ -182,7 +182,7 @@ final class DespatchAdviceBuilder {
     public function addLine(
         string $itemName,
         float $deliveredQuantity,
-        ?UnitCode $unitCode = null,
+        UnitCode|string|null $unitCode = null,
         ?string $orderLineId = null,
         ?string $sellersItemId = null,
         ?string $itemDescription = null
@@ -191,7 +191,7 @@ final class DespatchAdviceBuilder {
         $this->lines[] = new DespatchLine(
             id: (string) $this->lineCounter,
             deliveredQuantity: $deliveredQuantity,
-            unitCode: $unitCode ?? UnitCode::PIECE,
+            unitCode: UnitCode::requireCode($unitCode ?? UnitCode::PIECE),
             itemName: $itemName,
             orderLineId: $orderLineId,
             itemDescription: $itemDescription,

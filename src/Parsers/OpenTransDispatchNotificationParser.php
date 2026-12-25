@@ -64,10 +64,12 @@ final class OpenTransDispatchNotificationParser {
     }
 
     private function line(DOMElement $node): DespatchLine {
+        $id = $this->getNodeValue($node, 'ot:LINE_ITEM_ID') ?? '';
+
         return new DespatchLine(
-            id: $this->getNodeValue($node, 'ot:LINE_ITEM_ID') ?? '',
-            deliveredQuantity: (float) ($this->getNodeValue($node, 'ot:QUANTITY') ?? '0'),
-            unitCode: $this->getNodeValue($node, 'bmecat:ORDER_UNIT') ?? '',
+            id: $id,
+            deliveredQuantity: $this->readQuantity($this->getNodeValue($node, 'ot:QUANTITY'), $id),
+            unitCode: $this->readUnitCode($this->getNodeValue($node, 'bmecat:ORDER_UNIT'), $id),
             itemName: $this->getNodeValue($node, 'ot:PRODUCT_ID/bmecat:DESCRIPTION_SHORT') ?? '',
             orderLineId: $this->getNodeValue($node, 'ot:ORDER_REFERENCE/ot:LINE_ITEM_ID'),
             sellersItemId: $this->getNodeValue($node, 'ot:PRODUCT_ID/bmecat:SUPPLIER_PID'),

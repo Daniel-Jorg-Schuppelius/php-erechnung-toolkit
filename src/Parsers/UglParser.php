@@ -16,7 +16,8 @@ use CommonToolkit\Enums\CurrencyCode;
 use CommonToolkit\ValueObjects\Money;
 use DateTimeImmutable;
 use ERechnungToolkit\Entities\{AllowanceCharge, Order, OrderLine, Party, PostalAddress};
-use ERechnungToolkit\Enums\{AllowanceChargeReasonCode, UnitCode};
+use ERechnungToolkit\Enums\AllowanceChargeReasonCode;
+use ERechnungToolkit\Traits\CodeReadingTrait;
 use ERRORToolkit\Traits\ErrorLog;
 use InvalidArgumentException;
 use RuntimeException;
@@ -34,6 +35,7 @@ use RuntimeException;
  * the seller party is reconstructed as a minimal placeholder.
  */
 final class UglParser {
+    use CodeReadingTrait;
     use ErrorLog;
 
     private const ENCODING = 'ISO-8859-1';
@@ -50,10 +52,14 @@ final class UglParser {
         'L' => 'LTR',
     ];
 
+    /** Preiseinheit nach Datanorm 4.0, soweit der Preis nicht je 1 gilt. */
+    private const PRICE_UNITS = ['1' => 10.0, '2' => 100.0, '3' => 1000.0];
+
     /**
      * Parses a UGL order from a string.
      */
     public function parse(string $content): Order {
+        $this->notices = [];
         // Sätze bleiben Single-Byte (ISO-8859-1); Felder werden einzeln dekodiert,
         // damit Byte-Positionen auch bei Mehrbyte-Inhalten stimmen.
         $records = preg_split('/\r\n|\r|\n/', $content) ?: [];
@@ -114,7 +120,7 @@ final class UglParser {
      */
     private function buildOrder(string $kop, ?string $adr, array $lineGroups, array $pozRecords): Order {
         $id = $this->alpha($kop, 26, 40);
-        $currency = CurrencyCode::tryFrom($this->alpha($kop, 114, 116) ?: 'EUR') ?? CurrencyCode::Euro;
+        $currency = $this->readCurrency($this->alpha($kop, 114, 116) ?: 'EUR', 'KOP');
         $issueDate = $this->date($this->alpha($kop, 162, 169)) ?? new DateTimeImmutable('now');
         $deliveryDate = $this->date($this->alpha($kop, 106, 113));
         $salesOrderId = $this->alpha($kop, 91, 105) ?: null;
@@ -178,19 +184,20 @@ final class UglParser {
      * @param  list<string>  $texts  POT records belonging to this position
      */
     private function parseLine(string $record, CurrencyCode $currency, array $texts = []): OrderLine {
-        $position = $this->num($record, 4, 13, 0);
-        $unitRaw = $this->alpha($record, 184, 186);
+        $id = (string) (int) $this->num($record, 4, 13, 0);
+        $unit = $this->alpha($record, 184, 186);
 
         return new OrderLine(
-            id: (string) (int) $position,
+            id: $id,
             quantity: $this->num($record, 39, 49, 3),
-            unitCode: UnitCode::tryFrom(self::UNIT_MAP[$unitRaw] ?? $unitRaw) ?? UnitCode::PIECE,
+            unitCode: $this->readUnitCode(self::UNIT_MAP[$unit] ?? $unit, $id),
             netAmount: $this->money($record, 142, 152, 2, $currency),
             itemName: $this->alpha($record, 50, 89),
             unitPrice: $this->money($record, 130, 140, 2, $currency),
             itemDescription: $this->alpha($record, 90, 129) ?: null,
             sellersItemId: $this->alpha($record, 24, 38) ?: null,
             taxPercent: ($tax = $this->num($record, 189, 193, 2)) > 0 ? $tax : null,
+            baseQuantity: self::PRICE_UNITS[$this->alpha($record, 141, 141)] ?? null,
             note: $this->joinTexts($texts)
         );
     }

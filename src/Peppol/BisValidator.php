@@ -18,7 +18,9 @@ use DOMNode;
 use DOMXPath;
 use ERechnungToolkit\Contracts\ValidatorInterface;
 use ERechnungToolkit\Enums\{AttachmentMimeCode, ERechnungProfile, ValidationSeverity};
+use ERechnungToolkit\Exceptions\MalformedXmlException;
 use ERechnungToolkit\Generators\UblSerializer;
+use ERechnungToolkit\Helper\XmlLoader;
 use ERechnungToolkit\Validators\{ValidationMessage, ValidationResult};
 use ERRORToolkit\Traits\ErrorLog;
 use InvalidArgumentException;
@@ -449,19 +451,13 @@ final class BisValidator implements ValidatorInterface {
     }
 
     private function load(string $xml): DOMDocument {
-        $document = new DOMDocument;
-        $previous = libxml_use_internal_errors(true);
         try {
-            // LIBXML_NONET: keine Netzzugriffe beim Laden (XXE-/SSRF-Härtung).
-            if (!$document->loadXML($xml, LIBXML_NONET)) {
-                throw new InvalidArgumentException('Das Dokument konnte nicht als XML geladen werden.');
-            }
-        } finally {
-            libxml_clear_errors();
-            libxml_use_internal_errors($previous);
+            return XmlLoader::load($xml);
+        } catch (MalformedXmlException $e) {
+            throw new InvalidArgumentException($e->getCode() === MalformedXmlException::DOCUMENT_TYPE
+                ? 'Das Dokument trägt eine Dokumenttypdeklaration (DOCTYPE).'
+                : 'Das Dokument konnte nicht als XML geladen werden.', previous: $e);
         }
-
-        return $document;
     }
 
     private function node(DOMXPath $xpath, string $expression, DOMNode $context): ?DOMNode {

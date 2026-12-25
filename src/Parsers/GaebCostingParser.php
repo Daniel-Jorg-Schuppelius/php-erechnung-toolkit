@@ -13,10 +13,11 @@ declare(strict_types=1);
 namespace ERechnungToolkit\Parsers;
 
 use CommonToolkit\Enums\CurrencyCode;
-use CommonToolkit\Helper\Data\XmlHelper;
 use CommonToolkit\ValueObjects\Money;
 use ERechnungToolkit\Entities\Gaeb\{GaebCatalogAssignment, GaebCostElement, GaebCosting};
 use ERechnungToolkit\Enums\{GaebCostingMethod, GaebCostingType};
+use ERechnungToolkit\Exceptions\MalformedXmlException;
+use ERechnungToolkit\Helper\XmlLoader;
 use InvalidArgumentException;
 use SimpleXMLElement;
 
@@ -34,8 +35,14 @@ use SimpleXMLElement;
  */
 final class GaebCostingParser {
     public function parse(string $xml): GaebCosting {
-        $root = XmlHelper::safeLoadString($this->stripNamespaces($xml));
-        if ($root === false || $root->getName() !== 'GAEB') {
+        try {
+            $root = simplexml_import_dom(XmlLoader::load($this->stripNamespaces($xml)));
+        } catch (MalformedXmlException $e) {
+            throw new InvalidArgumentException($e->getCode() === MalformedXmlException::DOCUMENT_TYPE
+                ? 'GAEB-Dokument mit DOCTYPE wird nicht verarbeitet.'
+                : 'Kein GAEB-Dokument.', previous: $e);
+        }
+        if ($root === null || $root->getName() !== 'GAEB') {
             throw new InvalidArgumentException('Kein GAEB-Dokument.');
         }
 

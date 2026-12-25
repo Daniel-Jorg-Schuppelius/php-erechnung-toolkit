@@ -17,6 +17,7 @@ use CommonToolkit\ValueObjects\Money;
 use DateTimeImmutable;
 use ERechnungToolkit\Entities\{AllowanceCharge, Document, InvoiceLine, LeitwegId, Party, PaymentTerms, Period, PostalAddress, SupportingDocument};
 use ERechnungToolkit\Enums\{ERechnungProfile, InvoiceType, NoteSubjectCode, PaymentMeansCode, TaxCategory, UnitCode};
+use ERechnungToolkit\Helper\LineAmountCalculator;
 use ERechnungToolkit\Traits\MoneyInputTrait;
 use ERRORToolkit\Traits\ErrorLog;
 
@@ -492,31 +493,36 @@ final class ERechnungDocumentBuilder {
     // === Lines ===
 
     /**
-     * Adds an invoice line.
+     * Adds an invoice line. The unit price (BT-146) keeps its own decimals; the
+     * net amount (BT-131) is quantity x price / base quantity, rounded once.
+     *
+     * @param float|null $baseQuantity Preisbasismenge (BT-149), etwa 100 bei einem Preis je 100 Stück
      */
     public function addLine(
         string $itemName,
         float $quantity,
         Money|string|float $unitPrice,
         float $taxPercent = 19.0,
-        ?UnitCode $unitCode = null,
+        UnitCode|string|null $unitCode = null,
         ?TaxCategory $taxCategory = null,
         ?string $itemDescription = null,
-        ?string $sellersItemId = null
+        ?string $sellersItemId = null,
+        ?float $baseQuantity = null
     ): self {
         $this->lineCounter++;
-        $price = $this->toMoney($unitPrice);
+        $price = $this->toUnitPrice($unitPrice);
         $line = new InvoiceLine(
             id: (string) $this->lineCounter,
             quantity: $quantity,
-            unitCode: $unitCode ?? UnitCode::PIECE,
-            netAmount: $price->times($quantity),
+            unitCode: UnitCode::requireCode($unitCode ?? UnitCode::PIECE),
+            netAmount: LineAmountCalculator::netAmount($price, $quantity, $baseQuantity),
             itemName: $itemName,
             unitPrice: $price,
             taxCategory: $taxCategory ?? TaxCategory::STANDARD,
             taxPercent: $taxPercent,
             itemDescription: $itemDescription,
-            sellersItemId: $sellersItemId
+            sellersItemId: $sellersItemId,
+            baseQuantity: $baseQuantity
         );
         $this->lines[] = $line;
         return $this;

@@ -17,6 +17,7 @@ use ERechnungToolkit\Validators\KositValidator;
 use ERRORToolkit\Factories\ConsoleLoggerFactory;
 use ERRORToolkit\LoggerRegistry;
 use Psr\Log\AbstractLogger;
+use RuntimeException;
 use Stringable;
 use Tests\Contracts\BaseTestCase;
 use ZipArchive;
@@ -40,6 +41,46 @@ class KositValidatorTest extends BaseTestCase {
 
     public function test_is_available_returns_bool(): void {
         $this->assertContains($this->validator->isAvailable(), [true, false]);
+    }
+
+    /**
+     * Der Arbeitsordner enthält die Rechnung im Klartext: kein vorhersagbarer
+     * Name, kein Zugriff für andere Konten, und auch nach einem Fehlschlag weg.
+     */
+    public function test_work_dir_is_private_unpredictable_and_removed_after_failure(): void {
+        $pattern = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'erechnung_kosit_*';
+        $logger = new class($pattern, glob($pattern) ?: []) extends AbstractLogger {
+            /** @var array<string, int> */
+            public array $seen = [];
+
+            /** @param list<string> $known */
+            public function __construct(private readonly string $pattern, private readonly array $known) {}
+
+            public function log($level, string|Stringable $message, array $context = []): void {
+                foreach (array_diff(glob($this->pattern) ?: [], $this->known) as $dir) {
+                    // Fremde Läufe legen daneben eigene Ordner an, daher am Inhalt erkennen.
+                    if (is_file($dir . '/invoice.xml') && file_get_contents($dir . '/invoice.xml') === '<probe/>') {
+                        $this->seen[$dir] = (int) fileperms($dir) & 0777;
+                    }
+                }
+            }
+        };
+
+        LoggerRegistry::setLogger($logger);
+        try {
+            (new KositValidator('/nicht/vorhanden.jar'))->validate('<probe/>');
+            $this->fail('Ohne Validator-Jar muss die Prüfung scheitern');
+        } catch (RuntimeException $e) {
+            $this->assertStringContainsString('nicht verfügbar', $e->getMessage());
+        } finally {
+            LoggerRegistry::setLogger(ConsoleLoggerFactory::getLogger());
+        }
+
+        $this->assertCount(1, $logger->seen);
+        $dir = (string) array_key_first($logger->seen);
+        $this->assertSame(0700, $logger->seen[$dir]);
+        $this->assertMatchesRegularExpression('/^erechnung_kosit_[0-9a-f]{16}$/', basename($dir));
+        $this->assertDirectoryDoesNotExist($dir);
     }
 
     public function test_valid_xrechnung_is_accepted(): void {

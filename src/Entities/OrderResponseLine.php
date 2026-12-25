@@ -15,13 +15,14 @@ namespace ERechnungToolkit\Entities;
 use CommonToolkit\ValueObjects\Money;
 use DateTimeImmutable;
 use ERechnungToolkit\Enums\UnitCode;
+use ERechnungToolkit\Traits\HasUnitCodeTrait;
 
 /**
  * Line of an order response: what the supplier confirms for one order line
  * (quantity, price, delivery date), referenced by the order's line id.
  */
 final class OrderResponseLine {
-    private UnitCode $unitCode;
+    use HasUnitCodeTrait;
 
     public function __construct(
         private string $lineId,
@@ -34,9 +35,7 @@ final class OrderResponseLine {
         private ?DateTimeImmutable $deliveryDate = null,
         private ?string $note = null
     ) {
-        $this->unitCode = is_string($unitCode)
-            ? (UnitCode::tryFrom($unitCode) ?? UnitCode::PIECE)
-            : $unitCode;
+        $this->assignUnitCode($unitCode);
     }
 
     public function getLineId(): string {
@@ -45,10 +44,6 @@ final class OrderResponseLine {
 
     public function getQuantity(): float {
         return $this->quantity;
-    }
-
-    public function getUnitCode(): UnitCode {
-        return $this->unitCode;
     }
 
     public function getItemName(): string {

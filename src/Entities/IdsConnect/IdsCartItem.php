@@ -65,7 +65,7 @@ final class IdsCartItem {
 
     /** Mengeneinheit als UN/ECE-Code; IDS `PCE` ist das Stück (C62). */
     public function getUnitCode(): ?UnitCode {
-        return strtoupper($this->unit) === 'PCE' ? UnitCode::PIECE : UnitCode::tryFrom(strtoupper($this->unit));
+        return strtoupper($this->unit) === 'PCE' ? UnitCode::PIECE : UnitCode::fromCode(strtoupper($this->unit));
     }
 
     public function getItemCharacter(): IdsItemCharacter {

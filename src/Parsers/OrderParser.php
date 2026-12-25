@@ -20,8 +20,9 @@ use DOMElement;
 use DOMNode;
 use DOMXPath;
 use ERechnungToolkit\Entities\{Order, OrderLine, Party, PostalAddress};
-use ERechnungToolkit\Enums\{OrderProfile, TaxCategory, UnitCode};
-use ERechnungToolkit\Exceptions\MalformedXmlException;
+use ERechnungToolkit\Enums\{OrderProfile, UnitCode};
+use ERechnungToolkit\Helper\{DecimalText, LineAmountCalculator};
+use ERechnungToolkit\Traits\{CodeReadingTrait, ForeignXmlTrait};
 use ERRORToolkit\Traits\ErrorLog;
 use Exception;
 use InvalidArgumentException;
@@ -35,7 +36,9 @@ use RuntimeException;
  * cac:SellerSupplierParty.
  */
 final class OrderParser {
+    use CodeReadingTrait;
     use ErrorLog;
+    use ForeignXmlTrait;
 
     private const ORDER_NS = 'urn:oasis:names:specification:ubl:schema:xsd:Order-2';
     private const CAC_NS = 'urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2';
@@ -48,19 +51,8 @@ final class OrderParser {
      * Parses a UBL Order from an XML string.
      */
     public function parse(string $xml): Order {
-        $this->dom = new DOMDocument;
-
-        $internalErrors = libxml_use_internal_errors(true);
-        $loaded = $this->dom->loadXML($xml, LIBXML_NONET);
-        if (!$loaded) {
-            $errors = libxml_get_errors();
-            libxml_clear_errors();
-            libxml_use_internal_errors($internalErrors);
-            // Kein XML ist für Eingangskanäle Alltag (PDF oder Text unter XML-Namen) — der Aufrufer entscheidet über den Schweregrad.
-            $this->logInfo('Input is not well-formed XML', ['error' => isset($errors[0]) ? trim($errors[0]->message) : null]);
-            throw MalformedXmlException::fromLibxml($errors);
-        }
-        libxml_use_internal_errors($internalErrors);
+        $this->notices = [];
+        $this->dom = $this->loadForeignXml($xml);
 
         $root = $this->dom->documentElement;
         if ($root === null || $root->namespaceURI !== self::ORDER_NS || $root->localName !== 'Order') {
@@ -95,8 +87,7 @@ final class OrderParser {
         $id = $this->getValue("{$root}/cbc:ID") ?? '';
         $issueDate = new DateTimeImmutable($this->getValue("{$root}/cbc:IssueDate") ?? 'now');
 
-        $currencyCode = $this->getValue("{$root}/cbc:DocumentCurrencyCode");
-        $currency = CurrencyCode::tryFrom($currencyCode ?? 'EUR') ?? CurrencyCode::Euro;
+        $currency = $this->readCurrency($this->getValue("{$root}/cbc:DocumentCurrencyCode"), 'cbc:DocumentCurrencyCode');
 
         $profile = $this->detectProfile(
             $this->getValue("{$root}/cbc:CustomizationID"),
@@ -191,19 +182,13 @@ final class OrderParser {
     private function parseLine(DOMElement $node, CurrencyCode $currency): OrderLine {
         $id = $this->getNodeValue($node, 'cbc:ID') ?? '';
 
-        $quantity = 0.0;
-        $unitCode = UnitCode::PIECE;
         $qtyNodes = $this->xpath->query('cbc:Quantity', $node);
         $qtyNode = $qtyNodes !== false ? $qtyNodes->item(0) : null;
-        if ($qtyNode instanceof DOMNode) {
-            $quantity = (float) $qtyNode->textContent;
-            if ($qtyNode instanceof DOMElement) {
-                $unitCode = UnitCode::tryFrom($qtyNode->getAttribute('unitCode')) ?? UnitCode::PIECE;
-            }
-        }
+        $quantity = $this->readQuantity($this->getNodeValue($node, 'cbc:Quantity'), $id);
+        $unitCode = $qtyNode instanceof DOMElement ? $this->readUnitCode($qtyNode->getAttribute('unitCode'), $id) : UnitCode::PIECE;
 
         $netAmount = Money::ofNullable($this->getNodeValue($node, 'cbc:LineExtensionAmount'), $currency) ?? Money::zero($currency);
-        $unitPrice = Money::ofNullable($this->getNodeValue($node, 'cac:Price/cbc:PriceAmount'), $currency) ?? Money::zero($currency);
+        $unitPrice = LineAmountCalculator::unitPriceOrNull($this->getNodeValue($node, 'cac:Price/cbc:PriceAmount'), $currency) ?? Money::zero($currency);
 
         $itemName = $this->getNodeValue($node, 'cac:Item/cbc:Name') ?? '';
         $itemDescription = $this->getNodeValue($node, 'cac:Item/cbc:Description');
@@ -223,9 +208,10 @@ final class OrderParser {
             itemDescription: $itemDescription,
             sellersItemId: $sellersItemId,
             buyersItemId: $buyersItemId,
-            taxCategory: $taxCategoryCode !== null ? TaxCategory::tryFrom($taxCategoryCode) : null,
+            taxCategory: (string) $taxCategoryCode !== '' ? $this->readTaxCategory((string) $taxCategoryCode, "Position {$id}") : null,
             taxPercent: $taxPercentValue !== null ? (float) $taxPercentValue : null,
-            note: $this->getNodeValue($node, 'cbc:Note')
+            note: $this->getNodeValue($node, 'cbc:Note'),
+            baseQuantity: DecimalText::parseBaseQuantity($this->getNodeValue($node, 'cac:Price/cbc:BaseQuantity'))
         );
     }
 

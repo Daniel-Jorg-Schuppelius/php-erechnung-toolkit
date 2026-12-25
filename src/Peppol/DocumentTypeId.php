@@ -12,9 +12,10 @@ declare(strict_types=1);
 
 namespace ERechnungToolkit\Peppol;
 
-use DOMDocument;
 use DOMElement;
 use ERechnungToolkit\Enums\ERechnungProfile;
+use ERechnungToolkit\Exceptions\MalformedXmlException;
+use ERechnungToolkit\Helper\XmlLoader;
 use InvalidArgumentException;
 use Stringable;
 
@@ -139,19 +140,12 @@ final class DocumentTypeId implements Stringable {
      * @throws InvalidArgumentException wenn das XML nicht lesbar ist oder die Customization-ID fehlt.
      */
     public static function fromUbl(string $xml, string $scheme = self::DEFAULT_SCHEME): self {
-        $previous = libxml_use_internal_errors(true);
         try {
-            $dom = new DOMDocument;
-            // LIBXML_NONET: keine Netzzugriffe beim Laden (XXE-/SSRF-Härtung).
-            if (!$dom->loadXML($xml, LIBXML_NONET)) {
-                throw new InvalidArgumentException('UBL-Dokument konnte nicht geladen werden.');
-            }
-        } finally {
-            libxml_clear_errors();
-            libxml_use_internal_errors($previous);
+            $root = XmlLoader::load($xml)->documentElement;
+        } catch (MalformedXmlException $e) {
+            throw new InvalidArgumentException('UBL-Dokument konnte nicht geladen werden.', previous: $e);
         }
 
-        $root = $dom->documentElement;
         if (!$root instanceof DOMElement || $root->namespaceURI === null || $root->localName === null) {
             throw new InvalidArgumentException('UBL-Dokument ohne Wurzelelement im Dokument-Namespace.');
         }
