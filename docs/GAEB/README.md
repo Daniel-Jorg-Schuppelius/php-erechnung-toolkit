@@ -289,7 +289,19 @@ GaebReader                     GaebWriter
 - **[`GaebWriter`](../../src/Generators/GaebWriter.php)** schreibt in die
   gewünschte Zielfamilie und gibt ein **Verlustprotokoll** zurück: GAEB 90 kennt
   keine Katalogzuordnungen, GAEB 2000 keine BIM-GUIDs. Was beim Herunterschreiben
-  wegfällt, wird benannt statt still fallengelassen.
+  wegfällt, wird benannt statt still fallengelassen. `content` liegt in der
+  Codepage der Familie (GAEB 90 und DA11: CP850, GAEB 2000: Windows-1252, DA XML:
+  UTF-8); Zeichen, die sie nicht kennt, stehen als Fragezeichen in der Datei und
+  im Protokoll.
+- **Ordnungszahlen** folgen dem Verzeichnis: Die OZ-Maske der Quelle
+  (`GaebBoq::getOrdinalMask()`) bleibt, sonst ergibt sie sich aus Stufenzahl und
+  Breite. GAEB 90 und DA11 fassen 9 Stellen in 4 Gruppenstufen, GAEB 2000 14 in 5.
+  Passt eine Ordnungszahl nur ohne führende Nullen, steht das im Protokoll; passt
+  sie gar nicht, wirft der Schreiber eine `InvalidArgumentException` — gekürzt
+  zeigte sie auf eine andere Position.
+- **`GaebBoq::getWarnings()`** nennt, was der Leser von GAEB 90 und GAEB 2000
+  nicht deuten konnte (Feld ohne Zahl, abgebrochene Datei, Preis ohne Position).
+  Eine zweite Position unter derselben Ordnungszahl lehnt der GAEB-90-Leser ab.
 - **[`GaebSchemaValidator`](../../src/Validators/GaebSchemaValidator.php)** prüft
   DA-XML gegen die mitgelieferten Schemata (siehe unten).
 
@@ -486,6 +498,7 @@ wählt anhand von `VersDate` das passende Schema.
 ## Verwendung
 
 ```php
+use ERechnungToolkit\Enums\{GaebFormat, GaebPhase};
 use ERechnungToolkit\Parsers\GaebReader;
 use ERechnungToolkit\Generators\GaebWriter;
 use ERechnungToolkit\Helper\Gaeb\{GaebCalculator, GaebTakeoffCalculator};
@@ -503,10 +516,10 @@ foreach ((new GaebTakeoffCalculator)->document($boq) as $reference => $survey) {
 }
 
 // Schreiben - Verlust beim Formatwechsel wird protokolliert
-$writer = new GaebWriter;
-$xml = $writer->write($boq, GaebFormat::DaXml);
-foreach ($writer->getLosses() as $loss) {
-    // z. B. "Katalogzuordnungen gehen in GAEB 90 verloren"
+$result = (new GaebWriter)->write($boq, GaebFormat::Gaeb90, GaebPhase::RequestForBid);
+file_put_contents('/pfad/anfrage.d83', $result['content']);
+foreach ($result['losses'] as $loss) {
+    // z. B. "3 Positionen tragen Katalogzuordnungen (z. B. Kostengruppen), die entfallen."
 }
 ```
 

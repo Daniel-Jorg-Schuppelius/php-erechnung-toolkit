@@ -12,6 +12,7 @@ declare(strict_types=1);
 
 namespace ERechnungToolkit\Generators;
 
+use CommonToolkit\Helper\Data\NumberHelper;
 use CommonToolkit\ValueObjects\Money;
 use ERechnungToolkit\Entities\Datanorm\{DatanormArticle, DatanormCatalog, DatanormPriceChange, DatanormRawMaterialSurcharge, DatanormScalePrice, DatanormTextBlock};
 use ERechnungToolkit\Enums\{DatanormDiscountKind, DatanormVersion};
@@ -44,6 +45,14 @@ final class DatanormGenerator {
     /** Unit amount -> DATANORM 4 price unit code. */
     private const V4_PRICE_UNIT_CODES = [1 => '0', 10 => '1', 100 => '2', 1000 => '3'];
 
+    /** Price fields hold two decimals; what needs more is quoted for more units. */
+    private const PRICE_SCALE = 2;
+
+    private const PRICE_UNIT_FACTORS = [10, 100, 1000];
+
+    /** Digits of a price field (`N6/2`); a larger unit must not outgrow it. */
+    private const PRICE_DIGITS = 8;
+
     /** Common ISO (UN/ECE) unit codes -> DATANORM 4 free-text units. */
     private const V4_UNIT_MAP = [
         'PCE' => 'Stck',
@@ -67,11 +76,46 @@ final class DatanormGenerator {
         'DZN' => 'Dtzd',
     ];
 
+    /** @var array<string, true> article numbers whose prices were rounded */
+    private array $rounded = [];
+
+    /** @var array<string, true> article numbers whose price became zero, which reads as "no price" */
+    private array $vanished = [];
+
+    /**
+     * What the last file could not carry exactly. A price with more than two
+     * decimals moves to a larger price unit first (0.0042 each is 0.42 per
+     * 100); listed here is what no unit makes exact.
+     *
+     * @return list<string>
+     */
+    public function getLosses(): array {
+        $losses = [];
+        foreach ([
+            'have more decimals than DATANORM carries and were rounded' => $this->rounded,
+            'are too small for DATANORM and were written as "no price"' => $this->vanished,
+        ] as $what => $articles) {
+            if ($articles !== []) {
+                $numbers = array_map(strval(...), array_keys($articles));
+                $losses[] = sprintf(
+                    'Prices of %d article(s) %s: %s%s.',
+                    count($numbers),
+                    $what,
+                    implode(', ', array_slice($numbers, 0, 3)),
+                    count($numbers) > 3 ? ', ...' : ''
+                );
+            }
+        }
+
+        return $losses;
+    }
+
     /**
      * Generates an article file (DATANORM.nnn): header, optional customer
      * record, text blocks, articles (A/B), deletions/renumberings, footer.
      */
     public function generateArticleFile(DatanormCatalog $catalog, ?DatanormVersion $version = null): string {
+        $this->rounded = $this->vanished = [];
         $version = $version ?? $catalog->getVersion();
         $lines = [$this->header($catalog, $version)];
         $this->appendCustomer($lines, $catalog, $version);
@@ -118,6 +162,7 @@ final class DatanormGenerator {
      * Generates a product group file (DATANORM.WRG).
      */
     public function generateProductGroupFile(DatanormCatalog $catalog, ?DatanormVersion $version = null): string {
+        $this->rounded = $this->vanished = [];
         $version = $version ?? $catalog->getVersion();
         $lines = [$this->header($catalog, $version, 'S')];
         $this->appendCustomer($lines, $catalog, $version);
@@ -137,6 +182,7 @@ final class DatanormGenerator {
      * Generates a discount group file (DATANORM.RAB).
      */
     public function generateDiscountGroupFile(DatanormCatalog $catalog, ?DatanormVersion $version = null): string {
+        $this->rounded = $this->vanished = [];
         $version = $version ?? $catalog->getVersion();
         $lines = [$this->header($catalog, $version, 'R')];
         $this->appendCustomer($lines, $catalog, $version);
@@ -161,20 +207,36 @@ final class DatanormGenerator {
     /**
      * Generates a price change file (DATPREIS.nnn). DATANORM 4 packs up to
      * three articles into one P-record and cannot transport a price unit.
+     *
+     * @throws InvalidArgumentException If a price unit is unknown (DATANORM 5 states it) or does not exist (DATANORM 4)
      */
     public function generatePriceFile(DatanormCatalog $catalog, ?DatanormVersion $version = null): string {
+        $this->rounded = $this->vanished = [];
         $version = $version ?? $catalog->getVersion();
         $lines = [$this->header($catalog, $version, 'P')];
         $this->appendCustomer($lines, $catalog, $version);
 
         if ($version === DatanormVersion::V5) {
+            $articleUnits = [];
+            foreach ($catalog->getArticles() as $article) {
+                $articleUnits[$article->getArticleNumber()] = $article->getPriceUnitAmount();
+            }
             foreach ($catalog->getPriceChanges() as $change) {
+                $unit = $change->getPriceUnitAmount() ?? $articleUnits[$change->getArticleNumber()] ?? null;
+                if ($unit === null) {
+                    // „je 1" zu behaupten machte einen Preis je 100 hundertfach zu hoch.
+                    $this->logErrorAndThrow(InvalidArgumentException::class, sprintf(
+                        'DATANORM 5 price records state the price unit - it is unknown for article "%s".',
+                        $change->getArticleNumber()
+                    ));
+                }
+                $factor = $this->unitFactor($change->getPrice(), $unit, $version);
                 $fields = [
                     'P',
                     $change->getArticleNumber(),
                     (string) $change->getPriceIndicator()->value,
-                    (string) ($change->getPriceUnitAmount() ?? 1),
-                    $this->minor($change->getPrice()),
+                    (string) ($unit * $factor),
+                    $this->minor($change->getPrice(), $change->getArticleNumber(), $factor),
                     $change->getDiscountGroup() ?? '',
                 ];
                 foreach ($this->discountPairs($change, 3) as $pair) {
@@ -196,7 +258,7 @@ final class DatanormGenerator {
                     }
                     $fields[] = $change->getArticleNumber();
                     $fields[] = (string) $change->getPriceIndicator()->value;
-                    $fields[] = $this->minor($change->getPrice());
+                    $fields[] = $this->minor($change->getPrice(), $change->getArticleNumber());
                     if ($change->getDiscountGroup() !== null) {
                         $fields[] = '0';
                         $fields[] = $change->getDiscountGroup();
@@ -315,6 +377,13 @@ final class DatanormGenerator {
     }
 
     private function articleRecord(DatanormArticle $article, DatanormCatalog $catalog, DatanormVersion $version): string {
+        $factor = $this->unitFactor($article->getPrice(), $article->getPriceUnitAmount(), $version);
+        if ($version === DatanormVersion::V4 && ($article->getScalePrices() !== [] || $article->getRawMaterialSurcharges() !== [])) {
+            // Deren Sätze nennen in Version 4 keine Preiseinheit; mit einer neuen am Artikel wären sie mehrdeutig.
+            $factor = 1;
+        }
+        $price = $this->minor($article->getPrice(), $article->getArticleNumber(), $factor);
+
         if ($version === DatanormVersion::V5) {
             return $this->record([
                 'A',
@@ -324,8 +393,8 @@ final class DatanormGenerator {
                 $article->getShortDescription2(),
                 $article->getUnit() ?? '',
                 (string) $article->getPriceIndicator()->value,
-                (string) $article->getPriceUnitAmount(),
-                $this->minor($article->getPrice()),
+                (string) ($article->getPriceUnitAmount() * $factor),
+                $price,
                 $article->getDiscountGroup() ?? '',
                 $article->getMainProductGroup() ?? '',
                 $article->getProductGroup() ?? '',
@@ -366,9 +435,9 @@ final class DatanormGenerator {
             $article->getShortDescription1(),
             $article->getShortDescription2(),
             (string) $article->getPriceIndicator()->value,
-            $code,
+            self::V4_PRICE_UNIT_CODES[$article->getPriceUnitAmount() * $factor] ?? $code,
             $this->unitV4($article->getUnit()),
-            $this->minor($article->getPrice()),
+            $price,
             $article->getDiscountGroup() ?? '',
             $article->getMainProductGroup() ?? '',
             $article->getLongTextNumber() ?? '',
@@ -422,9 +491,10 @@ final class DatanormGenerator {
 
     private function scalePriceRecord(string $articleNumber, DatanormScalePrice $scale, DatanormVersion $version, int $no): string {
         $isPercent = $scale->getIndicator() === DatanormScalePrice::INDICATOR_PERCENT;
+        $factor = $version === DatanormVersion::V5 && !$isPercent ? $this->unitFactor($scale->getAmount(), $scale->getPriceUnitAmount(), $version) : 1;
         $value = $isPercent
             ? (string) (int) round(($scale->getPercent() ?? 0.0) * 100)
-            : $this->minor($scale->getAmount());
+            : $this->minor($scale->getAmount(), $articleNumber, $factor);
 
         if ($version === DatanormVersion::V4) {
             // Plain scale prices travel as working flag 1, surcharges/discounts
@@ -457,7 +527,7 @@ final class DatanormGenerator {
             (string) $scale->getIndicator(),
             $scale->getIndicator() === DatanormScalePrice::INDICATOR_SCALE_PRICE ? '' : ($scale->isDiscount() ? '-' : '+'),
             $isPercent ? '' : (string) ($scale->getPriceIndicator()->value ?? ''),
-            $isPercent ? '' : (string) $scale->getPriceUnitAmount(),
+            $isPercent ? '' : (string) ($scale->getPriceUnitAmount() * $factor),
             $value,
             '',
             (string) ($scale->getBasis() ?? ''),
@@ -473,7 +543,7 @@ final class DatanormGenerator {
                 ? $this->record([
                     'Z', 'N', $articleNumber, (string) $no, '4',
                     $surcharge->getRawMaterial(),
-                    $this->whole($surcharge->getIncludedBasePrice()),
+                    $this->whole($surcharge->getIncludedBasePrice(), $articleNumber),
                     (string) (int) round(($surcharge->getBaseFactor() ?? 0.0) * 1000),
                     (string) (int) round(($surcharge->getWeight() ?? 0.0) * 100),
                     (string) (int) round(($surcharge->getWeightFactor() ?? 1.0) * 1000),
@@ -484,9 +554,9 @@ final class DatanormGenerator {
                     (string) (($surcharge->isPercent() === true ? 1 : 3) + ($surcharge->isDiscount() === true ? 1 : 0)),
                     $surcharge->isPercent() === true
                         ? (string) (int) round(($surcharge->getPercent() ?? 0.0) * 100)
-                        : $this->minor($surcharge->getAmount()),
-                    $this->whole($surcharge->getFromDayPrice()),
-                    $this->whole($surcharge->getToDayPrice()),
+                        : $this->minor($surcharge->getAmount(), $articleNumber),
+                    $this->whole($surcharge->getFromDayPrice(), $articleNumber),
+                    $this->whole($surcharge->getToDayPrice(), $articleNumber),
                     $surcharge->getDayPriceFactor() !== null ? (string) (int) round($surcharge->getDayPriceFactor() * 1000) : '',
                 ], $version);
         }
@@ -497,7 +567,7 @@ final class DatanormGenerator {
                 $surcharge->getRawMaterial(),
                 (string) ($surcharge->getPriceIndicator()->value ?? ''),
                 (string) $surcharge->getPriceUnitAmount(),
-                $this->minor($surcharge->getIncludedBasePrice()),
+                $this->minor($surcharge->getIncludedBasePrice(), $articleNumber),
                 (string) (int) round(($surcharge->getBaseFactor() ?? 0.0) * 1000),
                 (string) (int) round(($surcharge->getWeight() ?? 0.0) * 100),
                 (string) (int) round(($surcharge->getWeightFactor() ?? 1.0) * 1000),
@@ -511,9 +581,9 @@ final class DatanormGenerator {
                 $surcharge->isPercent() === true ? '' : (string) $surcharge->getPriceUnitAmount(),
                 $surcharge->isPercent() === true
                     ? (string) (int) round(($surcharge->getPercent() ?? 0.0) * 100)
-                    : $this->minor($surcharge->getAmount()),
-                $this->minor($surcharge->getFromDayPrice()),
-                $this->minor($surcharge->getToDayPrice()),
+                    : $this->minor($surcharge->getAmount(), $articleNumber),
+                $this->minor($surcharge->getFromDayPrice(), $articleNumber),
+                $this->minor($surcharge->getToDayPrice(), $articleNumber),
                 $surcharge->getDayPriceFactor() !== null ? (string) (int) round($surcharge->getDayPriceFactor() * 1000) : '',
                 $surcharge->getWeight() !== null ? (string) (int) round($surcharge->getWeight() * 100) : '',
                 $surcharge->getWeightFactor() !== null ? (string) (int) round($surcharge->getWeightFactor() * 1000000) : '',
@@ -543,12 +613,8 @@ final class DatanormGenerator {
     }
 
     /** Money -> whole-currency-unit field (DATANORM 4 day prices), empty when unset. */
-    private function whole(?Money $price): string {
-        if ($price === null) {
-            return '';
-        }
-
-        return (string) $price->withScale(0)->getMinorAmount();
+    private function whole(?Money $price, string $articleNumber): string {
+        return $price === null ? '' : $this->scaled($price, 0, $articleNumber);
     }
 
     /**
@@ -578,12 +644,52 @@ final class DatanormGenerator {
     }
 
     /** Money -> minor-unit field (`199,95` -> `19995`), `0` when no price is set. */
-    private function minor(?Money $price): string {
-        if ($price === null) {
-            return '0';
+    private function minor(?Money $price, string $articleNumber, int $factor = 1): string {
+        return $price === null ? '0' : $this->scaled($factor === 1 ? $price : $price->times($factor), self::PRICE_SCALE, $articleNumber);
+    }
+
+    /** Digits of an amount at the scale of its field; what that changes goes to {@see getLosses()}. */
+    private function scaled(Money $amount, int $scale, string $articleNumber): string {
+        $written = $amount->withScale($scale);
+        if ($written->isZero() && !$amount->isZero()) {
+            $this->vanished[$articleNumber] = true;
+        } elseif (!$this->isExact($amount, $scale)) {
+            $this->rounded[$articleNumber] = true;
         }
 
-        return (string) $price->withScale(2)->getMinorAmount();
+        return (string) $written->getMinorAmount();
+    }
+
+    /**
+     * By how much the price unit has to grow for the price to fit two decimals
+     * exactly; the largest step where none does. DATANORM 4 knows units up to
+     * 1000 only.
+     */
+    private function unitFactor(?Money $price, int $unitAmount, DatanormVersion $version): int {
+        if ($price === null || $this->isExact($price, self::PRICE_SCALE)) {
+            return 1;
+        }
+
+        $largest = 1;
+        foreach (self::PRICE_UNIT_FACTORS as $factor) {
+            $raised = $price->times($factor);
+            if (
+                ($version === DatanormVersion::V4 && !isset(self::V4_PRICE_UNIT_CODES[$unitAmount * $factor]))
+                || strlen((string) $raised->withScale(self::PRICE_SCALE)->getMinorAmount()) > self::PRICE_DIGITS
+            ) {
+                break;
+            }
+            $largest = $factor;
+            if ($this->isExact($raised, self::PRICE_SCALE)) {
+                break;
+            }
+        }
+
+        return $largest;
+    }
+
+    private function isExact(Money $amount, int $scale): bool {
+        return NumberHelper::comparePrecise($amount->withScale($scale)->getAmount(), $amount->getAmount(), $amount->getScale()) === 0;
     }
 
     private function unitV4(?string $unit): string {

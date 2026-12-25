@@ -42,6 +42,12 @@ use RuntimeException;
  * (Skala 4, {@see Money}); Exponentialnotation aus Lieferanten-Exporten wird
  * über den float-Pfad aufgelöst, da bcmath sie nicht versteht.
  *
+ * PRICE_QUANTITY (Preisbezugsmenge, in den Bestelldaten des Artikels) und
+ * PRICE_FACTOR (am Preis, sonst Vorgabe im Katalogkopf) stehen am
+ * {@see BmecatPrice}. T_UPDATE_PRICES überträgt keine Bestelldaten; die
+ * Bezugsmenge bleibt dort unbekannt, statt als 1 zu gelten. Artikel mit
+ * `mode="delete"` liefert {@see BmecatCatalog::getDeletedArticles()}.
+ *
  * Artikel ohne Lieferanten-Artikelnummer brechen den Lauf nicht ab — sie
  * werden übersprungen und als Warnung am {@see BmecatCatalog} gesammelt. Nur
  * ungültiges XML, ein fremdes Wurzelelement oder eine unbekannte Version
@@ -58,9 +64,14 @@ final class BmecatParser {
     private const PRICE_SCALE = 4;
 
     /** Bekannte Transaktionselemente unterhalb von BMECAT. */
-    private const TRANSACTIONS = ['T_NEW_CATALOG', 'T_UPDATE_PRODUCTS', 'T_UPDATE_PRICES'];
+    private const TRANSACTIONS = ['T_NEW_CATALOG', 'T_UPDATE_PRODUCTS', self::TRANSACTION_PRICES];
+
+    private const TRANSACTION_PRICES = 'T_UPDATE_PRICES';
 
     private DOMXPath $xpath;
+
+    /** @var numeric-string|null Preisfaktor aus dem Katalogkopf, Vorgabe für alle Preise; null = nicht deutbar */
+    private ?string $defaultPriceFactor = '1';
 
     /**
      * Parst einen BMEcat-Katalog aus einem XML-String.
@@ -181,6 +192,13 @@ final class BmecatParser {
             $catalog->addWarning("Unknown catalog currency \"{$currencyText}\" ignored.");
         }
 
+        $this->defaultPriceFactor = $this->positiveDecimal(
+            $catalog,
+            $catalogElement,
+            $catalogElement !== null ? $this->text($catalogElement, '*[local-name()="PRICE_FACTOR"]') : '',
+            'PRICE_FACTOR'
+        );
+
         return $catalog;
     }
 
@@ -209,12 +227,15 @@ final class BmecatParser {
             manufacturerName: $details !== null ? $this->nullable($this->firstChildText($details, ['MANUFACTURER_NAME'])) : null,
             classificationSystem: $this->textOrNull($node, './/*[local-name()="REFERENCE_FEATURE_SYSTEM_NAME"]'),
             classificationGroupId: $this->textOrNull($node, './/*[local-name()="REFERENCE_FEATURE_GROUP_ID"]'),
-            orderUnit: $this->textOrNull($node, './/*[local-name()="ORDER_UNIT"]')
+            orderUnit: $this->textOrNull($node, './/*[local-name()="ORDER_UNIT"]'),
+            mode: $this->nullable(strtolower(trim($node->getAttribute('mode'))))
         );
+
+        $priceQuantity = $this->priceQuantity($catalog, $node);
 
         foreach ($this->xpath->query('.//*[local-name()="ARTICLE_PRICE" or local-name()="PRODUCT_PRICE"]', $node) ?: [] as $priceNode) {
             if ($priceNode instanceof DOMElement) {
-                $article->addPrice($this->parsePrice($catalog, $priceNode));
+                $article->addPrice($this->parsePrice($catalog, $priceNode, $priceQuantity));
             }
         }
 
@@ -235,8 +256,10 @@ final class BmecatParser {
     /**
      * Liest ein ARTICLE_PRICE-/PRODUCT_PRICE-Element. Die Währung kommt aus
      * PRICE_CURRENCY, sonst aus dem Katalog-Kopf, sonst EUR.
+     *
+     * @param  numeric-string|null  $priceQuantity
      */
-    private function parsePrice(BmecatCatalog $catalog, DOMElement $priceNode): BmecatPrice {
+    private function parsePrice(BmecatCatalog $catalog, DOMElement $priceNode, ?string $priceQuantity): BmecatPrice {
         $currencyText = strtoupper($this->text($priceNode, './/*[local-name()="PRICE_CURRENCY"]'));
         $currency = CurrencyCode::tryFrom($currencyText)
             ?? $catalog->getCurrency()
@@ -247,12 +270,79 @@ final class BmecatParser {
 
         $priceType = trim($priceNode->getAttribute('price_type'));
 
+        $amountText = $this->text($priceNode, './/*[local-name()="PRICE_AMOUNT"]');
+        $amount = $this->money($amountText, $currency);
+        if ($amountText !== '' && $amount === null) {
+            $catalog->addWarning(sprintf('line %d: PRICE_AMOUNT is not a number, the price is unknown.', $priceNode->getLineNo()));
+        }
+
+        $factorText = $this->text($priceNode, './/*[local-name()="PRICE_FACTOR"]');
+
+        // PRICE_BASE (2005) bezieht den Preis auf eine andere Einheit als die
+        // Bestelleinheit; wie sich das mit PRICE_QUANTITY verträgt, sagt die
+        // Spezifikation nicht. Dann lieber kein Stückpreis als ein geratener.
+        $unitFactor = $this->text($priceNode, './/*[local-name()="PRICE_UNIT_FACTOR"]');
+        if ($unitFactor !== '' && $this->decimal($unitFactor) !== '1') {
+            $catalog->addWarning(sprintf('line %d: PRICE_BASE is not evaluated, the price per order unit is unknown.', $priceNode->getLineNo()));
+            $priceQuantity = null;
+        }
+
         return new BmecatPrice(
-            amount: $this->money($this->text($priceNode, './/*[local-name()="PRICE_AMOUNT"]'), $currency),
+            amount: $amount,
             currency: $currency,
             priceType: $priceType !== '' ? $priceType : null,
-            lowerBound: $this->quantity($this->text($priceNode, './/*[local-name()="LOWER_BOUND"]')) ?? 1.0
+            lowerBound: $this->quantity($this->text($priceNode, './/*[local-name()="LOWER_BOUND"]')) ?? 1.0,
+            priceFactor: $factorText === '' ? $this->defaultPriceFactor : $this->positiveDecimal($catalog, $priceNode, $factorText, 'PRICE_FACTOR'),
+            priceQuantity: $priceQuantity
         );
+    }
+
+    /**
+     * Preisbezugsmenge des Artikels (ARTICLE_ORDER_DETAILS/PRICE_QUANTITY,
+     * Standard 1). In T_UPDATE_PRICES gibt es keine Bestelldaten: dort gilt die
+     * Menge der früheren Übertragung, die diese Datei nicht kennt.
+     *
+     * @return numeric-string|null
+     */
+    private function priceQuantity(BmecatCatalog $catalog, DOMElement $article): ?string {
+        $text = $this->text($article, './/*[local-name()="PRICE_QUANTITY"]');
+        if ($text === '' && $catalog->getTransaction() === self::TRANSACTION_PRICES) {
+            return null;
+        }
+
+        return $this->positiveDecimal($catalog, $article, $text, 'PRICE_QUANTITY');
+    }
+
+    /**
+     * Positive Zahl eines Elements mit Standardwert 1; Unlesbares wird gemeldet und ist null.
+     *
+     * @return numeric-string|null
+     */
+    private function positiveDecimal(BmecatCatalog $catalog, ?DOMElement $node, string $raw, string $element): ?string {
+        if ($raw === '') {
+            return '1';
+        }
+
+        $value = $this->decimal($raw);
+        if ($value !== null && NumberHelper::isPositivePrecise($value, 16)) {
+            return $value;
+        }
+        $catalog->addWarning(sprintf('line %d: %s is not a positive number, the price per unit is unknown.', $node?->getLineNo() ?? 0, $element));
+
+        return null;
+    }
+
+    /**
+     * Dezimalzahl als Text ohne überflüssige Nullen; Nicht-Zahlen -> null.
+     *
+     * @return numeric-string|null
+     */
+    private function decimal(string $raw): ?string {
+        $normalized = NumberHelper::normalizeDecimalStringOrNull(str_starts_with($raw, '.') ? '0' . $raw : $raw);
+
+        $trimmed = $normalized === null ? null : NumberHelper::trimTrailingZeros($normalized);
+
+        return is_numeric($trimmed) ? $trimmed : null;
     }
 
     /**

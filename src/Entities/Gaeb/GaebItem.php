@@ -70,6 +70,11 @@ final class GaebItem {
         private readonly array $costApproaches = []
     ) {}
 
+    /** The same item in another group. */
+    public function withSectionReference(?string $sectionReference): self {
+        return new self(...array_replace(get_object_vars($this), ['sectionReference' => $sectionReference]));
+    }
+
     /**
      * Calculation data of this item (X52) — empty in every other phase.
      *

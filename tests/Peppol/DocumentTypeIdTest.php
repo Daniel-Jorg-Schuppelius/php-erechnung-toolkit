@@ -17,6 +17,7 @@ use ERechnungToolkit\Builders\ERechnungDocumentBuilder;
 use ERechnungToolkit\Enums\ERechnungProfile;
 use ERechnungToolkit\Peppol\DocumentTypeId;
 use InvalidArgumentException;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\Contracts\BaseTestCase;
 
 /**
@@ -87,5 +88,46 @@ class DocumentTypeIdTest extends BaseTestCase {
     public function test_rejects_ubl_without_customization_id(): void {
         $this->expectException(InvalidArgumentException::class);
         DocumentTypeId::fromUbl('<Invoice xmlns="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2"/>');
+    }
+
+    /** N6-23: Beispiele der Peppol-Policy 4.4.0, Abschnitte 5.1.2.1 und 5.1.2.2. */
+    #[DataProvider('registrations')]
+    public function test_a_registration_covers_what_the_policy_says(string $registered, string $sent, bool $covered, string $scheme = DocumentTypeId::WILDCARD_SCHEME): void {
+        $registration = DocumentTypeId::forCustomization($registered, scheme: $scheme);
+
+        $this->assertSame($covered, $registration->covers(DocumentTypeId::forCustomization($sent, scheme: $scheme)));
+        $this->assertSame($covered, $registration->coversCustomization($sent));
+    }
+
+    /** @return array<string, array{0: string, 1: string, 2: bool, 3?: string}> */
+    public static function registrations(): array {
+        return [
+            'gleich' => ['a', 'a', true],
+            'ohne Platzhalter nur genau' => ['a', 'a@b', false],
+            'zweiteilig ohne Platzhalter' => ['a@b', 'a@b@c', false],
+            'Platzhalter deckt die Wurzel' => ['a*', 'a', true],
+            'Platzhalter deckt einen Teil' => ['a*', 'a@b', true],
+            'Platzhalter deckt mehrere Teile' => ['a*', 'a@b@c@d', true],
+            'andere Wurzel' => ['a*', 'b@a@c', false],
+            'nur ganze Teile' => ['a*', 'ab', false],
+            'zweiteilig mit Platzhalter' => ['a@b*', 'a@b@c', true],
+            'zweiteilig, anderer Teil' => ['a@b*', 'a@c', false],
+            'zweiteilig, nur die Wurzel' => ['a@b*', 'a', false],
+            'Platzhalter allein ist ungültig' => ['*', 'a', false],
+            'Platzhalter hinter dem Trenner ist ungültig' => ['a@*', 'a@b', false],
+            'zwei Platzhalter sind ungültig' => ['a**', 'a@b', false],
+            'im Standardschema kein Platzhalter' => ['a*', 'a@b', false, DocumentTypeId::DEFAULT_SCHEME],
+        ];
+    }
+
+    /** N6-23: Schema, Wurzelelement und Version müssen auch beim Platzhalter stimmen. */
+    public function test_a_wildcard_covers_only_its_own_document(): void {
+        $registration = DocumentTypeId::forCustomization('urn:peppol:pint:billing-1*', scheme: DocumentTypeId::WILDCARD_SCHEME);
+        $sent = 'urn:peppol:pint:billing-1@jp-1';
+
+        $this->assertTrue($registration->covers(DocumentTypeId::forCustomization($sent, scheme: DocumentTypeId::WILDCARD_SCHEME)));
+        $this->assertFalse($registration->covers(DocumentTypeId::forCustomization($sent)));
+        $this->assertFalse($registration->covers(DocumentTypeId::forCustomization($sent, DocumentTypeId::UBL_CREDIT_NOTE_NS, 'CreditNote', scheme: DocumentTypeId::WILDCARD_SCHEME)));
+        $this->assertFalse($registration->covers(DocumentTypeId::forCustomization($sent, version: '2.2', scheme: DocumentTypeId::WILDCARD_SCHEME)));
     }
 }

@@ -18,7 +18,7 @@ use CommonToolkit\ValueObjects\Money;
 use ERechnungToolkit\Entities\Gaeb\{GaebBoq, GaebCatalog, GaebCatalogAssignment, GaebChangeOrder, GaebCostApproach, GaebCostType, GaebItem, GaebOrder, GaebOrderItem, GaebParty, GaebQuantitySplit, GaebSection, GaebSubDescription, GaebTakeoffLine, GaebTextComplement, GaebTotals, GaebUpComponent};
 use ERechnungToolkit\Enums\{GaebAlternativeBidStatus, GaebChangeOrderInitiator, GaebChangeOrderPhase, GaebChangeOrderStatus, GaebItemType, GaebMarkupType, GaebPhase};
 use ERechnungToolkit\Exceptions\MalformedXmlException;
-use ERechnungToolkit\Helper\Gaeb\GaebTakeoffRecord;
+use ERechnungToolkit\Helper\Gaeb\{GaebFormattedText, GaebTakeoffRecord};
 use ERechnungToolkit\Helper\XmlLoader;
 use InvalidArgumentException;
 use SimpleXMLElement;
@@ -368,7 +368,7 @@ final class GaebDaXmlParser {
             hourlyItem: $this->isYes($item, 'HourIt'),
             discountPercent: $this->cleanNumber($this->textOf($this->findFirst($item, 'DiscountPcnt'))),
             vatRate: $this->cleanNumber($this->textOf($this->findFirst($item, 'VAT'))),
-            bidderComment: $this->trimOrNull($this->textOf($this->findFirst($item, 'BidComm'))),
+            bidderComment: GaebFormattedText::read($this->findFirst($item, 'BidComm')),
             alternativeBidStatus: GaebAlternativeBidStatus::tryFrom((string) $this->trimOrNull($this->textOf($this->findFirst($item, 'AlterBidStatus')))),
             externalId: $this->attr($item, 'ID'),
             catalogAssignments: $this->parseCatalogAssignments($item),
@@ -421,7 +421,7 @@ final class GaebDaXmlParser {
             return [null, []];
         }
 
-        $parts = [];
+        $text = '';
         $complements = [];
         foreach ($detail->children() as $child) {
             if ($child->getName() === 'TextComplement') {
@@ -434,18 +434,14 @@ final class GaebDaXmlParser {
                     body: $this->textOf($this->findFirst($child, 'ComplBody')),
                     tail: $this->textOf($this->findFirst($child, 'ComplTail')),
                 );
-                $parts[] = GaebBoq::complementMarker($mark);
+                $text = GaebFormattedText::join($text, GaebBoq::complementMarker($mark));
 
                 continue;
             }
 
-            $text = $this->textOf($child);
-            if ($text !== null) {
-                $parts[] = $text;
-            }
+            $text = GaebFormattedText::join($text, GaebFormattedText::collect($child));
         }
-
-        $text = trim(implode(' ', $parts));
+        $text = trim($text);
 
         return [$text === '' ? null : $text, $complements];
     }
@@ -744,7 +740,7 @@ final class GaebDaXmlParser {
                 phase: GaebChangeOrderPhase::tryFrom((string) $this->trimOrNull($this->textOf($this->findFirst($child, 'COPhase')))),
                 status: GaebChangeOrderStatus::tryFrom((string) $this->trimOrNull($this->textOf($this->findFirst($child, 'COStatus')))),
                 initiator: GaebChangeOrderInitiator::tryFrom((string) $this->trimOrNull($this->textOf($this->findFirst($child, 'COInit')))),
-                reason: $this->trimOrNull($this->textOf($this->findFirst($child, 'COReas'))),
+                reason: GaebFormattedText::read($this->findFirst($child, 'COReas')),
                 contractReference: $this->trimOrNull($this->textOf($this->findFirst($child, 'RefBoQCOInfo'))),
                 date: $this->trimOrNull($this->textOf($this->findFirst($child, 'CODate'))),
             );

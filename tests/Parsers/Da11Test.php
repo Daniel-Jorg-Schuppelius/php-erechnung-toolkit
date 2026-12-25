@@ -17,6 +17,7 @@ use ERechnungToolkit\Enums\{GaebFormat, GaebPhase};
 use ERechnungToolkit\Generators\{Da11Generator, GaebWriter};
 use ERechnungToolkit\Helper\Gaeb\GaebTakeoffCalculator;
 use ERechnungToolkit\Parsers\{Da11Parser, GaebReader};
+use InvalidArgumentException;
 use Tests\Contracts\BaseTestCase;
 
 /**
@@ -124,5 +125,48 @@ class Da11Test extends BaseTestCase {
         $this->assertStringStartsWith('00', $result['content']);
         $this->assertNotSame([], $result['losses']);
         $this->assertStringContainsString('Mengenermittlung', implode(' ', $result['losses']));
+    }
+
+    /** N6-16: Zwei Positionen, die gekürzt gleich aussähen, bleiben zwei. */
+    public function test_long_ordinal_numbers_keep_their_items_apart(): void {
+        $line = new GaebTakeoffLine(formula: '04', values: ['2000', '3000'], address: '0001B0');
+        $boq = new GaebBoq(items: [
+            new GaebItem(reference: '001.002.0010.1', takeoffLines: [$line]),
+            new GaebItem(reference: '001.002.0010.2', takeoffLines: [$line]),
+        ]);
+
+        $references = array_map(static fn (GaebItem $item): string => $item->getReference(), (new Da11Parser)->parse((new Da11Generator)->generate($boq))->getItems());
+        $this->assertSame(['1.2.10.1', '1.2.10.2'], $references);
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessageMatches('/Ordnungszahlen passen nicht in die DA11/');
+        (new Da11Generator)->generate(new GaebBoq(items: [new GaebItem(reference: '100.200.3000.1', takeoffLines: [$line])]));
+    }
+
+    /** N6-16: Ein einstufiges Verzeichnis nennt seine eigene Maske; unbelegte Stellen stehen auf 0. */
+    public function test_the_mask_follows_the_document(): void {
+        $boq = new GaebBoq(items: [
+            new GaebItem(reference: '01.0010', takeoffLines: [new GaebTakeoffLine(formula: '04', values: ['2000', '3000'], address: '0001B0')]),
+            // Ohne Aufmaß erreicht sie die Datei nicht und bestimmt auch die Maske nicht.
+            new GaebItem(reference: '01.02.03.04.05.0010'),
+        ]);
+        $raw = (new Da11Generator)->generate($boq);
+
+        $this->assertSame('11PPPP000', substr($raw, 71, 9));
+        $this->assertSame('01.0010', (new Da11Parser)->parse($raw)->getItems()[0]->getReference());
+    }
+
+    /** N6-17: Die DA11 reist in CP850, ein Byte je Stelle. */
+    public function test_the_file_uses_the_dos_code_page(): void {
+        $content = (new GaebWriter)->write($this->document(), GaebFormat::Da11, GaebPhase::QuantitySurvey)['content'];
+
+        $this->assertStringContainsString("Aufma\xE1 am 11.12.2020", $content);
+        foreach (array_filter(explode("\r\n", $content)) as $line) {
+            $this->assertSame(80, strlen($line));
+        }
+        $this->assertSame(
+            "Aufma\u{00DF} am 11.12.2020",
+            trim((string) (new GaebReader)->read($content, 'aufmass.d11')->getItems()[0]->getTakeoffLines()[0]->getExplanation())
+        );
     }
 }

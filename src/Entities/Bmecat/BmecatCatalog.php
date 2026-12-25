@@ -26,6 +26,9 @@ final class BmecatCatalog {
     /** @var list<BmecatArticle> */
     private array $articles = [];
 
+    /** @var list<BmecatArticle> */
+    private array $deletedArticles = [];
+
     /** @var list<string> */
     private array $warnings = [];
 
@@ -82,13 +85,24 @@ final class BmecatCatalog {
         return $this->generationDate;
     }
 
+    /** Nimmt einen Artikel auf; ausgelistete landen in {@see getDeletedArticles()}. */
     public function addArticle(BmecatArticle $article): void {
+        if ($article->isDeleted()) {
+            $this->deletedArticles[] = $article;
+
+            return;
+        }
         $this->articles[] = $article;
     }
 
-    /** @return list<BmecatArticle> */
+    /** @return list<BmecatArticle> lieferbare Artikel, ohne die ausgelisteten */
     public function getArticles(): array {
         return $this->articles;
+    }
+
+    /** @return list<BmecatArticle> Artikel, die der Lieferant ausgelistet hat (`mode="delete"`) */
+    public function getDeletedArticles(): array {
+        return $this->deletedArticles;
     }
 
     public function addWarning(string $warning): void {

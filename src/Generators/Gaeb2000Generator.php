@@ -12,8 +12,12 @@ declare(strict_types=1);
 
 namespace ERechnungToolkit\Generators;
 
+use CommonToolkit\Helper\Data\{DateHelper, NumberHelper};
+use CommonToolkit\ValueObjects\Money;
 use ERechnungToolkit\Entities\Gaeb\{GaebBoq, GaebItem};
-use ERechnungToolkit\Enums\{GaebItemType, GaebPhase};
+use ERechnungToolkit\Enums\{GaebFormat, GaebItemType, GaebPhase};
+use ERechnungToolkit\Helper\Gaeb\{GaebCalculator, GaebCharset, GaebOrdinalLayout, GaebOrdinalMask, GaebOrdinals, GaebRtf};
+use InvalidArgumentException;
 
 /**
  * Writer for the GAEB 2000 family, counterpart of {@see \ERechnungToolkit\Parsers\Gaeb2000Parser}.
@@ -23,23 +27,67 @@ use ERechnungToolkit\Enums\{GaebItemType, GaebPhase};
  * structure. Three things have to be restored on the way out:
  *
  * - the ordinal number goes back **unsplit** (`01.01.0001` becomes `01010001`),
- *   while the level widths are declared once in the header as `LVGlied`;
- * - groups nest inside each other, so a group closes only after its children;
+ *   while the level widths are declared once in the header as `LVGlied` (see
+ *   {@see GaebOrdinalLayout});
+ * - groups nest inside each other, so a group closes only after its children -
+ *   and a bid, which names no groups, gets the ones its items stand in;
  * - long texts return as RTF, because that is what a reader of this family
  *   expects - plain text in that field would be shown with its control words
  *   missing rather than as text.
  *
  * Field names follow what the published sample file uses (`OZ`, `Menge`, `ME`,
- * `Kurztext`, `Langtext`). Prices are written as `EP` and `GB`, the names GAEB
- * 90 uses for them; the reader takes the same ones, so a round trip is stable
- * either way.
+ * `Bedarf`, `ZZGruppeNr`, `Kurztext`, `Langtext`), and numbers its decimal
+ * comma. Prices are written as `EP` and `GB`, the names GAEB 90 uses for them;
+ * the reader takes the same ones, so a round trip is stable either way.
+ *
+ * The result is UTF-8; {@see GaebWriter} puts it into the ANSI code page the
+ * header declares. The texts are already reduced to what it holds, and
+ * {@see getLosses()} says at what price.
  */
 final class Gaeb2000Generator {
-    /** Level widths of the ordinal number, matching the DA XML default. */
-    private const DEFAULT_LEVELS = [2, 2, 4];
+    /** The ordinal number takes at most fourteen places and five hierarchy levels. */
+    private const MASK_LENGTH = 14;
 
-    /** @param list<int> $levels widths of the ordinal number levels */
-    public function generate(GaebBoq $boq, GaebPhase $phase, array $levels = self::DEFAULT_LEVELS, ?string $date = null): string {
+    private const MASK_LEVELS = 5;
+
+    private readonly GaebCalculator $calculator;
+
+    private int $replaced = 0;
+
+    private int $missing = 0;
+
+    public function __construct(?GaebCalculator $calculator = null) {
+        $this->calculator = $calculator ?? new GaebCalculator;
+    }
+
+    /**
+     * How a document is laid out in GAEB 2000: level widths and ordinal numbers.
+     *
+     * @param list<int>|null $levels widths to use instead, the last one for the item
+     *
+     * @throws InvalidArgumentException If the ordinal numbers do not fit
+     */
+    public static function layout(GaebBoq $boq, ?array $levels = null): GaebOrdinalLayout {
+        $fixed = null;
+        if ($levels !== null && $levels !== []) {
+            $item = array_pop($levels);
+            $fixed = new GaebOrdinalMask($levels, $item);
+        }
+
+        return GaebOrdinalLayout::for($boq, 'GAEB 2000', self::MASK_LENGTH, self::MASK_LEVELS, new GaebOrdinalMask([2, 2], 4), fixed: $fixed);
+    }
+
+    /**
+     * @param list<int>|null $levels widths of the ordinal number levels to use instead of the ones that follow from the document
+     * @param string|null    $date   date of the file, ISO or `TT.MM.JJJJ`
+     *
+     * @throws InvalidArgumentException If the ordinal numbers do not fit the widths or the date is none
+     */
+    public function generate(GaebBoq $boq, GaebPhase $phase, ?array $levels = null, ?string $date = null): string {
+        $this->replaced = $this->missing = 0;
+        $boq = GaebOrdinals::withGroups($boq);
+        $layout = self::layout($boq, $levels);
+
         $out = "#begin[GAEB]\r\n";
         $out .= $this->gaebInfo($date);
         $out .= $this->projectInfo($boq);
@@ -47,8 +95,8 @@ final class Gaeb2000Generator {
         $out .= " #begin[Vergabe]\r\n";
         $out .= $this->field('DP', $phase->value, 2);
         $out .= "  #begin[LV]\r\n";
-        $out .= $this->lvInfo($boq, $levels);
-        $out .= $this->body($boq, $levels);
+        $out .= $this->lvInfo($boq, $layout->getMask());
+        $out .= $this->body($boq, $phase, $layout);
         $out .= "  #end[LV]\r\n";
         $out .= " #end[Vergabe]\r\n";
         $out .= "#end[GAEB]\r\n";
@@ -56,12 +104,34 @@ final class Gaeb2000Generator {
         return $out;
     }
 
+    /**
+     * What the last {@see generate()} had to change to make it fit.
+     *
+     * @return list<string>
+     */
+    public function getLosses(): array {
+        $losses = [];
+        if ($this->missing > 0) {
+            $losses[] = "{$this->missing} Mengen sind keine Zahl und fehlen in der Datei.";
+        }
+        if ($this->replaced > 0) {
+            $losses[] = "{$this->replaced} Zeichen kennt der Zeichensatz ANSI nicht; dort steht ein Fragezeichen.";
+        }
+
+        return $losses;
+    }
+
     private function gaebInfo(?string $date): string {
+        $german = $date === null || DateHelper::isGermanDate($date) ? $date : DateHelper::isoToGerman($date);
+        if ($german === false) {
+            throw new InvalidArgumentException('Das Datum der GAEB-2000-Datei ist weder ISO noch TT.MM.JJJJ.');
+        }
+
         return " #begin[GAEBInfo]\r\n"
             . $this->field('Version', '1.1', 2)
             . $this->field('VersMon', '11', 2)
             . $this->field('VersJahr', '2000', 2)
-            . $this->field('Datum', $date ?? '01.01.2026', 2)
+            . $this->field('Datum', $german ?? '01.01.2026', 2)
             . $this->field('Zeichensatz', 'ANSI', 2)
             . $this->field('ProgSystem', 'php-erechnung-toolkit', 2)
             . " #end[GAEBInfo]\r\n";
@@ -74,14 +144,18 @@ final class Gaeb2000Generator {
             . " #end[PrjInfo]\r\n";
     }
 
-    /** @param list<int> $levels */
-    private function lvInfo(GaebBoq $boq, array $levels): string {
+    private function lvInfo(GaebBoq $boq, GaebOrdinalMask $mask): string {
         $out = "   #begin[LVInfo]\r\n"
             . $this->field('Name', $boq->getProjectName() ?? '', 4);
 
-        foreach ($levels as $index => $length) {
+        $levels = array_map(static fn (int $width): array => ['LVStufe', $width], $mask->getGroups());
+        $levels[] = ['Position', $mask->getItem()];
+        if ($mask->getIndex() > 0) {
+            $levels[] = ['Index', $mask->getIndex()];
+        }
+        foreach ($levels as [$type, $length]) {
             $out .= "    #begin[LVGlied]\r\n"
-                . $this->field('Typ', $index === count($levels) - 1 ? 'Position' : 'LVStufe', 5)
+                . $this->field('Typ', $type, 5)
                 . $this->field('Laenge', (string) $length, 5)
                 . "    #end[LVGlied]\r\n";
         }
@@ -92,10 +166,8 @@ final class Gaeb2000Generator {
     /**
      * Groups with their children. A group is written around everything below
      * it, so the nesting of the file mirrors the hierarchy.
-     *
-     * @param list<int> $levels
      */
-    private function body(GaebBoq $boq, array $levels, ?string $parent = null, int $depth = 3): string {
+    private function body(GaebBoq $boq, GaebPhase $phase, GaebOrdinalLayout $layout, ?string $parent = null, int $depth = 3): string {
         $out = '';
         $indent = str_repeat(' ', $depth);
 
@@ -105,75 +177,110 @@ final class Gaeb2000Generator {
             }
 
             $out .= "{$indent}#begin[LVBereich]\r\n"
-                . $this->field('OZ', $this->ordinal($section->getReference()), $depth + 1)
+                . $this->field('OZ', rtrim($layout->section($section->getReference())), $depth + 1)
                 . $this->field('Bez', $section->getLabel() ?? '', $depth + 1)
-                . $this->body($boq, $levels, $section->getReference(), $depth + 1)
+                . $this->body($boq, $phase, $layout, $section->getReference(), $depth + 1)
                 . "{$indent}#end[LVBereich]\r\n";
         }
 
         foreach ($boq->getItems() as $item) {
-            if ($item->getSectionReference() !== $parent || $item->getType() === GaebItemType::Note) {
+            if ($item->getSectionReference() !== $parent) {
                 continue;
             }
-            $out .= $this->item($item, $depth);
+            $out .= $item->getType() === GaebItemType::Note ? $this->note($item, $depth) : $this->item($boq, $item, $phase, $layout, $depth);
         }
 
         return $out;
     }
 
-    private function item(GaebItem $item, int $depth): string {
+    private function item(GaebBoq $boq, GaebItem $item, GaebPhase $phase, GaebOrdinalLayout $layout, int $depth): string {
         $indent = str_repeat(' ', $depth);
         $inner = $depth + 1;
 
         $out = "{$indent}#begin[Position]\r\n"
-            . $this->field('OZ', $this->ordinal($item->getReference()), $inner);
+            . $this->field('OZ', rtrim($layout->item($item)), $inner);
 
-        if ($item->getQuantity() !== null) {
-            $out .= $this->field('Menge', $item->getQuantity(), $inner);
+        if ($phase->carriesTexts()) {
+            $out .= $this->kind($item, $inner);
+        }
+
+        $quantity = $item->getQuantity() === null ? null : NumberHelper::normalizeDecimalStringOrNull($item->getQuantity());
+        if ($quantity !== null) {
+            $out .= $this->field('Menge', str_replace('.', ',', $quantity), $inner);
+        } elseif ($item->getQuantity() !== null) {
+            $this->missing++;
         }
         if ($item->getUnit() !== null) {
             $out .= $this->field('ME', $item->getUnit(), $inner);
         }
-        if ($item->getUnitPrice() !== null) {
-            $out .= $this->field('EP', $item->getUnitPrice()->getAmount(), $inner);
+
+        // Der Satz eines Zuschlags ist kein Einheitspreis: nur sein Betrag reist mit.
+        $total = $item->getTotalPrice();
+        if ($item->getType() === GaebItemType::Markup) {
+            $total ??= $item->getUnitPrice() === null ? null : $this->calculator->markupAmount($boq, $item);
+        } elseif ($item->getUnitPrice() !== null) {
+            $out .= $this->field('EP', $this->amount($item->getUnitPrice()), $inner);
         }
-        if ($item->getTotalPrice() !== null) {
-            $out .= $this->field('GB', $item->getTotalPrice()->getAmount(), $inner);
+        if ($total !== null) {
+            $out .= $this->field('GB', $this->amount($total), $inner);
         }
 
-        if ($item->getShortText() !== null || $item->getLongText() !== null) {
-            $out .= str_repeat(' ', $inner) . "#begin[Beschreibung]\r\n";
-            if ($item->getShortText() !== null) {
-                $out .= $this->field('Kurztext', $item->getShortText(), $inner + 1);
-            }
-            if ($item->getLongText() !== null) {
-                $out .= $this->rtfField($item->getLongText(), $inner + 1);
-            }
-            $out .= str_repeat(' ', $inner) . "#end[Beschreibung]\r\n";
-        }
-
-        return $out . "{$indent}#end[Position]\r\n";
+        return $out . $this->description($item, $inner) . "{$indent}#end[Position]\r\n";
     }
 
-    /** Ordinal number without its separators - that is how the format carries it. */
-    private function ordinal(string $reference): string {
-        return str_replace('.', '', $reference);
+    /** Alternatives share a group; number 0 is the base execution, `Bedarf` marks a provisional item. */
+    private function kind(GaebItem $item, int $depth): string {
+        $out = '';
+        $number = $item->getAlternativeNo() ?? ($item->getType() === GaebItemType::Base ? 0 : null);
+        if ($item->getAlternativeGroup() !== null) {
+            $out .= $this->field('ZZGruppeNr', $item->getAlternativeGroup(), $depth);
+        }
+        if ($number !== null) {
+            $out .= $this->field('ZZLfdNr', (string) $number, $depth);
+        }
+        if ($item->getProvisionKind() !== 'WithTotal' && ($item->getProvisionKind() !== null || $item->getType() === GaebItemType::Optional)) {
+            $out .= $this->field('Bedarf', 'E', $depth);
+        }
+
+        return $out;
     }
 
+    private function note(GaebItem $item, int $depth): string {
+        $indent = str_repeat(' ', $depth);
+
+        return "{$indent}#begin[Hinweis]\r\n" . $this->description($item, $depth + 1) . "{$indent}#end[Hinweis]\r\n";
+    }
+
+    private function description(GaebItem $item, int $depth): string {
+        if ($item->getShortText() === null && $item->getLongText() === null) {
+            return '';
+        }
+
+        $indent = str_repeat(' ', $depth);
+        $out = "{$indent}#begin[Beschreibung]\r\n";
+        if ($item->getShortText() !== null) {
+            $out .= $this->field('Kurztext', $item->getShortText(), $depth + 1);
+        }
+        if ($item->getLongText() !== null) {
+            $out .= str_repeat(' ', $depth + 1) . '[Langtext]' . GaebRtf::fromPlain($item->getLongText()) . "\r\n"
+                . str_repeat(' ', $depth + 1) . "[end]\r\n";
+        }
+
+        return $out . "{$indent}#end[Beschreibung]\r\n";
+    }
+
+    /** Amount with a decimal comma: at least two decimals, more only where the price has them. */
+    private function amount(Money $amount): string {
+        $trimmed = NumberHelper::trimTrailingZeros($amount->getAmount());
+        $decimals = str_contains($trimmed, '.') ? strlen($trimmed) - (int) strpos($trimmed, '.') - 1 : 0;
+
+        return str_replace('.', ',', $decimals < 2 ? $amount->withScale(2)->getAmount() : $trimmed);
+    }
+
+    /** One field on one line. A value must not close itself. */
     private function field(string $tag, string $value, int $depth): string {
+        $value = str_replace('[end]', '(end)', GaebCharset::fit($value, GaebFormat::Gaeb2000, $this->replaced));
+
         return str_repeat(' ', $depth) . "[{$tag}]{$value}[end]\r\n";
-    }
-
-    /**
-     * Long text as RTF. Only what the text needs: a header, the paragraphs and
-     * the escapes for braces and backslashes.
-     */
-    private function rtfField(string $text, int $depth): string {
-        $escaped = str_replace(['\\', '{', '}'], ['\\\\', '\\{', '\\}'], $text);
-        $paragraphs = implode("\\par\r\n", preg_split('/\r\n|\r|\n/', $escaped) ?: [$escaped]);
-
-        return str_repeat(' ', $depth) . '[Langtext]{\rtf1{\fonttbl{\f0\fswiss Arial ;}}' . "\r\n"
-            . $paragraphs . "\\par}\r\n"
-            . str_repeat(' ', $depth) . "[end]\r\n";
     }
 }

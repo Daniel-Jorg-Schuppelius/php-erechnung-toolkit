@@ -17,7 +17,7 @@ use DOMDocument;
 use DOMElement;
 use ERechnungToolkit\Entities\Gaeb\{GaebBoq, GaebCatalogAssignment, GaebChangeOrder, GaebCostApproach, GaebCostElement, GaebCostType, GaebCosting, GaebFrameworkAgreement, GaebInvoice, GaebItem, GaebOrder, GaebOrderItem, GaebParty, GaebSection, GaebTotals};
 use ERechnungToolkit\Enums\{GaebAwardCategory, GaebChangeOrderStatus, GaebItemType, GaebPhase};
-use ERechnungToolkit\Helper\Gaeb\{GaebCalculator, GaebTakeoffRecord};
+use ERechnungToolkit\Helper\Gaeb\{GaebCalculator, GaebFormattedText, GaebOrdinals, GaebTakeoffRecord};
 use InvalidArgumentException;
 
 /**
@@ -101,6 +101,10 @@ final class GaebDaXmlGenerator {
                 "Das Schreiben der Phase X{$phase->value} ist noch nicht umgesetzt - Lesen ist möglich."
             );
         }
+
+        // Der Aufbau läuft von den Gruppen zu den Positionen. Ein Angebot aus
+        // GAEB 90 nennt keine Gruppen - ohne sie fiele jede Position heraus.
+        $boq = GaebOrdinals::withGroups($boq);
 
         $name = $projectName ?? $boq->getProjectName() ?? '';
         $ns = sprintf('http://www.gaeb.de/GAEB_DA_XML/DA%s/%s', $phase->value, self::VERSION);
@@ -564,6 +568,15 @@ final class GaebDaXmlGenerator {
                 if ($sub->getNo() !== null) {
                     $subEl->appendChild($this->textElement($dom, 'SubDNo', $sub->getNo()));
                 }
+                // Die Beschreibung ist Pflicht. Das Modell führt den Text der
+                // Unterbeschreibung im Langtext der Position, hier bleibt er leer.
+                if ($phase->carriesTexts()) {
+                    $detail = $dom->createElement('DetailTxt');
+                    $detail->appendChild($this->htmlText($dom, 'Text', ''));
+                    $complete = $dom->createElement('CompleteText');
+                    $complete->appendChild($detail);
+                    $subEl->appendChild($dom->createElement('Description'))->appendChild($complete);
+                }
                 if ($sub->getQuantity() !== null) {
                     $subEl->appendChild($dom->createElement('Qty', $this->num($sub->getQuantity())));
                 }
@@ -642,7 +655,8 @@ final class GaebDaXmlGenerator {
         $chunks = preg_split('/\[\[TC:([^\]]+)\]\]/', $longText, -1, PREG_SPLIT_DELIM_CAPTURE) ?: [];
         foreach ($chunks as $i => $chunk) {
             if ($i % 2 === 0) {
-                $text = trim($chunk);
+                // Der Umbruch vor und nach einer Textergänzung gehört zum Text.
+                $text = trim($chunk, " \t");
                 if ($text !== '' && !$complementsOnly) {
                     $detail->appendChild($this->htmlText($dom, 'Text', $text));
                 }
@@ -783,51 +797,49 @@ final class GaebDaXmlGenerator {
      * the schema limit.
      */
     private function appendBreakdown(DOMDocument $dom, DOMElement $boqInfo, GaebBoq $boq): void {
-        $levels = [];
-        $itemLength = 0;
-        $indexUsed = false;
-        $numeric = true;
-
+        $ordinals = new GaebOrdinals($boq);
+        $all = [];
         foreach ($boq->getSections() as $section) {
-            $parts = explode('.', $section->getReference());
-            $last = (string) end($parts);
-            $depth = count($parts);
-            $levels[$depth] = max($levels[$depth] ?? 0, strlen($last));
-            $numeric = $numeric && ctype_digit($last);
+            $all[] = GaebOrdinals::groupParts($section->getReference());
         }
-
         foreach ($boq->getItems() as $item) {
-            $parts = explode('.', $item->getReference());
-            [$part, $index] = $this->splitIndex((string) end($parts));
             // Remarks without an ordinal number carry the internal H level; it
             // never reaches the file and must not widen the mask.
-            if ($item->getType() === GaebItemType::Note && preg_match('/^H\d+$/', $part) === 1) {
-                continue;
+            if (GaebOrdinals::hasOrdinal($item)) {
+                $all[] = $ordinals->parts($item);
             }
-            $itemLength = max($itemLength, strlen($part));
-            $indexUsed = $indexUsed || $index !== null;
-            $numeric = $numeric && ctype_digit($part);
         }
 
-        $breakdown = [];
-        ksort($levels);
-        foreach ($levels as $length) {
-            $breakdown[] = ['BoQLevel', $length];
+        $groups = [];
+        $items = [0, true];
+        $index = [0, true];
+        $widen = static fn (array $level, string $part): array => $part === ''
+            ? $level
+            : [max($level[0], strlen($part)), $level[1] && ctype_digit($part)];
+        foreach ($all as $parts) {
+            foreach ($parts['groups'] as $depth => $part) {
+                $groups[$depth] = $widen($groups[$depth] ?? [0, true], $part);
+            }
+            $items = $widen($items, $parts['item']);
+            $index = $widen($index, $parts['index']);
         }
-        if ($itemLength > 0) {
-            $breakdown[] = ['Item', $itemLength];
+        ksort($groups);
+
+        $breakdown = array_map(static fn (array $level): array => ['BoQLevel', ...$level], array_values($groups));
+        if ($items[0] > 0) {
+            $breakdown[] = ['Item', ...$items];
         }
-        if ($indexUsed) {
-            $breakdown[] = ['Index', 1];
+        if ($index[0] > 0) {
+            $breakdown[] = ['Index', ...$index];
         }
 
         // Auch ein Verzeichnis ohne Positionen muss seinen Aufbau nennen -
         // eine Rechnung ohne LV ist zulässig, ein leerer Kopf nicht.
         if ($breakdown === []) {
-            $breakdown[] = ['Item', 4];
+            $breakdown[] = ['Item', 4, true];
         }
 
-        foreach (array_slice($breakdown, 0, 7) as [$type, $length]) {
+        foreach (array_slice($breakdown, 0, 7) as [$type, $length, $numeric]) {
             $entry = $dom->createElement('BoQBkdn');
             $entry->appendChild($dom->createElement('Type', $type));
             $entry->appendChild($dom->createElement('Length', (string) $length));
@@ -1278,7 +1290,10 @@ final class GaebDaXmlGenerator {
         $el = $dom->createElement('CostType');
         $el->setAttribute('Key', $costType->getKey());
         if ($costType->getDescription() !== null) {
-            $el->appendChild($this->htmlText($dom, 'CostDescription', $costType->getDescription()));
+            // Diese Beschreibung ist selbst der Absatz (tgpMLText): kein `p` darin.
+            $description = $dom->createElement('CostDescription');
+            GaebFormattedText::append($dom, $description, $costType->getDescription());
+            $el->appendChild($description);
         }
         if ($costType->getUnit() !== null) {
             $el->appendChild($this->textElement($dom, 'CostTypeUnit', mb_substr($costType->getUnit(), 0, 4)));
@@ -1369,8 +1384,7 @@ final class GaebDaXmlGenerator {
     private function htmlText(DOMDocument $dom, string $name, string $value): DOMElement {
         $wrapper = $dom->createElement($name);
         $p = $dom->createElement('p');
-        $span = $dom->createElement('span', htmlspecialchars($value, ENT_XML1));
-        $p->appendChild($span);
+        GaebFormattedText::append($dom, $p, $value);
         $wrapper->appendChild($p);
 
         return $wrapper;

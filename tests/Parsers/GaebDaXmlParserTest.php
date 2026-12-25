@@ -13,12 +13,13 @@ declare(strict_types=1);
 namespace Tests\Parsers;
 
 use CommonToolkit\ValueObjects\Money;
-use ERechnungToolkit\Entities\Gaeb\{GaebBoq, GaebItem, GaebParty};
+use ERechnungToolkit\Entities\Gaeb\{GaebBoq, GaebCostType, GaebItem, GaebParty, GaebTextComplement};
 use ERechnungToolkit\Enums\{GaebAlternativeBidStatus, GaebChangeOrderInitiator, GaebChangeOrderPhase, GaebChangeOrderStatus, GaebItemType, GaebMarkupType, GaebPhase};
 use ERechnungToolkit\Generators\GaebDaXmlGenerator;
 use ERechnungToolkit\Parsers\GaebDaXmlParser;
 use ERechnungToolkit\Validators\GaebSchemaValidator;
 use InvalidArgumentException;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\Contracts\BaseTestCase;
 
 /**
@@ -468,5 +469,71 @@ XML;
 
         $this->expectException(InvalidArgumentException::class);
         $this->parser->parse($payload);
+    }
+
+    /** Ein Verzeichnis mit einer Position und dem angegebenen Langtext. */
+    private function withDetail(string $detail): string {
+        return '<?xml version="1.0" encoding="UTF-8"?><GAEB xmlns="http://www.gaeb.de/GAEB_DA_XML/DA83/3.3"><Award><DP>83</DP><BoQ ID="B1"><BoQBody><Itemlist>'
+            . '<Item ID="I1" RNoPart="0010"><Qty>1.000</Qty><QU>m2</QU><Description><CompleteText><DetailTxt>' . $detail . '</DetailTxt></CompleteText></Description></Item>'
+            . '</Itemlist></BoQBody></BoQ></Award></GAEB>';
+    }
+
+    /** N6-24: Zeilen und Absätze eines fremden Langtexts bleiben Zeilen. */
+    #[DataProvider('formattedTexts')]
+    public function test_long_text_keeps_its_lines(string $detail, string $expected): void {
+        $this->assertSame($expected, $this->parser->parse($this->withDetail($detail))->getItems()[0]->getLongText());
+    }
+
+    /** @return array<string, array{string, string}> */
+    public static function formattedTexts(): array {
+        return [
+            'Absätze' => ['<Text><p><span>Eins</span></p><p><span>Zwei</span></p></Text>', "Eins\nZwei"],
+            'leerer Absatz' => ['<Text><p><span>Eins</span></p><p/><p><span>Zwei</span></p></Text>', "Eins\n\nZwei"],
+            'Umbrüche' => ['<Text><span>Eins</span><br/><span>Zwei</span><br/><br/><span>Drei</span></Text>', "Eins\nZwei\n\nDrei"],
+            'Umbruch am Ende des Absatzes' => ['<Text><p><span>Eins</span><br/></p><p><span>Zwei</span></p></Text>', "Eins\nZwei"],
+            'mehrere Spans einer Zeile' => ['<Text><p><span>Beton</span><span>C 25/30</span></p></Text>', 'Beton C 25/30'],
+            'mehrere Textblöcke' => ['<Text><p><span>Eins</span></p></Text><Text><p><span>Zwei</span></p></Text>', 'Eins Zwei'],
+            'eingerückte Datei' => ["<Text>\n  <p>\n    <span>\n  Eins\n    </span>\n  </p>\n</Text>", 'Eins'],
+            'alte Dateien dieses Toolkits' => ["<Text><p><span>Eins\nZwei</span></p></Text>", "Eins\nZwei"],
+            'Liste' => ['<Text><p><span>Liefern:</span></p><ul><li><span>Tür</span></li><li><span>Zarge</span></li></ul></Text>', "Liefern:\nTür\nZarge"],
+        ];
+    }
+
+    /** N6-24: Ein `span` ist einzeilig; Zeilen trennt `br`, und der Weg zurück verliert keine. */
+    public function test_lines_are_written_as_breaks(): void {
+        $text = "Zeile eins\n   eingerückt\n\nAbsatz <zwei>";
+        $boq = new GaebBoq(projectName: 'Muster', items: [
+            new GaebItem(reference: '0010', shortText: 'Boden', longText: $text, quantity: '1.000', unit: 'm2'),
+            new GaebItem(
+                reference: '0020',
+                shortText: 'Belag',
+                longText: "Fabrikat\n" . GaebBoq::complementMarker('60') . "\noder gleichwertig",
+                quantity: '1.000',
+                unit: 'm2',
+                textComplements: [new GaebTextComplement(mark: '60', kind: 'Bidder', body: '.....')],
+            ),
+        ]);
+        $xml = (new GaebDaXmlGenerator)->generate($boq, GaebPhase::RequestForBid, 'EUR', '2026-01-01');
+
+        $this->assertDoesNotMatchRegularExpression('#<span>[^<]*\n[^<]*</span>#', $xml);
+        $this->assertStringContainsString('<span>Zeile eins</span><br/><span>   eingerückt</span><br/><br/><span>Absatz &lt;zwei&gt;</span>', (string) preg_replace('/>\s+</', '><', $xml));
+        $this->assertSame([], array_map(strval(...), (new GaebSchemaValidator)->validate($xml)));
+
+        $items = $this->parser->parse($xml)->getItems();
+        $this->assertSame($text, $items[0]->getLongText());
+        $this->assertSame("Fabrikat\n" . GaebBoq::complementMarker('60') . "\noder gleichwertig", $items[1]->getLongText());
+    }
+
+    /** Die Kostenart beschreibt sich ohne Absatz darum; mit ihm ist die X52 nicht schemavalide. */
+    public function test_cost_types_are_valid(): void {
+        $boq = new GaebBoq(
+            projectName: 'Muster',
+            items: [new GaebItem(reference: '0010', shortText: 'Boden', longText: 'Boden lösen', quantity: '1.000', unit: 'm2')],
+            costTypes: [new GaebCostType(key: 'LO', description: 'Lohn', unit: 'h')],
+        );
+        $xml = (new GaebDaXmlGenerator)->generate($boq, GaebPhase::CalculationData, 'EUR', '2026-01-01');
+
+        $this->assertSame([], array_map(strval(...), (new GaebSchemaValidator)->validate($xml)));
+        $this->assertSame('Lohn', $this->parser->parse($xml)->getCostTypes()[0]->getDescription());
     }
 }
