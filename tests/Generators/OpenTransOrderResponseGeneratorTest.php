@@ -67,6 +67,32 @@ class OpenTransOrderResponseGeneratorTest extends BaseTestCase {
         $this->assertSame('Nachlieferung', $second->getNote());
     }
 
+    public function test_price_quantity_survives_the_round_trip(): void {
+        $response = new OrderResponse('BE-1', new DateTimeImmutable('2026-12-25'), new Party('Käufer'), new Party('Lieferant'));
+        $response->addLine(new OrderResponseLine('1', 250, UnitCode::PIECE, 'Schraube', Money::of('4.565', CurrencyCode::Euro, 3), baseQuantity: 100.0));
+        $response->addLine(new OrderResponseLine('2', 1, UnitCode::PIECE, 'Zange', Money::of('19.90', CurrencyCode::Euro), baseQuantity: 1.0));
+
+        $xml = (new OpenTransOrderResponseGenerator)->generate($response);
+        $this->assertMatchesRegularExpression('~<bmecat:PRICE_QUANTITY[^>]*>100</bmecat:PRICE_QUANTITY>~', $xml);
+        $this->assertSame(1, substr_count($xml, '</bmecat:PRICE_QUANTITY>'), 'Preis je Stück braucht keine Preismenge');
+
+        [$screw, $pliers] = (new OpenTransOrderResponseParser)->parse($xml)->getLines();
+        $this->assertSame('4.565', $screw->getUnitPrice()?->getAmount());
+        $this->assertSame(100.0, $screw->getBaseQuantity());
+        $this->assertNull($pliers->getBaseQuantity());
+    }
+
+    public function test_unusable_price_quantity_counts_as_missing(): void {
+        $response = new OrderResponse('BE-1', new DateTimeImmutable('2026-12-25'), new Party('Käufer'), new Party('Lieferant'));
+        $response->addLine(new OrderResponseLine('1', 250, UnitCode::PIECE, 'Schraube', Money::of('4.56', CurrencyCode::Euro), baseQuantity: 100.0));
+        $xml = (new OpenTransOrderResponseGenerator)->generate($response);
+
+        foreach (['0', '-100', 'hundert'] as $text) {
+            $broken = str_replace('>100</bmecat:PRICE_QUANTITY>', ">{$text}</bmecat:PRICE_QUANTITY>", $xml);
+            $this->assertNull((new OpenTransOrderResponseParser)->parse($broken)->getLines()[0]->getBaseQuantity(), $text);
+        }
+    }
+
     public function test_rejects_other_documents(): void {
         $this->expectException(RuntimeException::class);
         (new OpenTransOrderResponseParser)->parse('<ORDER xmlns="http://www.opentrans.org/XMLSchema/2.1"/>');

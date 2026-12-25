@@ -16,7 +16,7 @@ use CommonToolkit\Enums\CurrencyCode;
 use DateTimeImmutable;
 use DOMElement;
 use ERechnungToolkit\Entities\{OrderResponse, OrderResponseLine};
-use ERechnungToolkit\Helper\LineAmountCalculator;
+use ERechnungToolkit\Helper\{DecimalText, LineAmountCalculator};
 use ERechnungToolkit\Traits\OpenTransReaderTrait;
 use ERRORToolkit\Traits\ErrorLog;
 
@@ -71,7 +71,8 @@ final class OpenTransOrderResponseParser {
             sellersItemId: $this->getNodeValue($node, 'ot:PRODUCT_ID/bmecat:SUPPLIER_PID'),
             buyersItemId: $this->getNodeValue($node, 'ot:PRODUCT_ID/bmecat:BUYER_PID'),
             deliveryDate: $this->getDate('ot:DELIVERY_DATE/ot:DELIVERY_START_DATE', $node) ?? $headerDelivery,
-            note: $this->getNodeValue($node, 'ot:REMARKS')
+            note: $this->getNodeValue($node, 'ot:REMARKS'),
+            baseQuantity: DecimalText::parseBaseQuantity($this->getNodeValue($node, 'ot:PRODUCT_PRICE_FIX/bmecat:PRICE_QUANTITY'))
         );
     }
 }
