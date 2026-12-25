@@ -17,7 +17,7 @@ use DOMDocument;
 use DOMElement;
 use ERechnungToolkit\Entities\Gaeb\{GaebBoq, GaebCatalogAssignment, GaebChangeOrder, GaebCostApproach, GaebCostElement, GaebCostType, GaebCosting, GaebFrameworkAgreement, GaebInvoice, GaebItem, GaebOrder, GaebOrderItem, GaebParty, GaebSection, GaebTotals};
 use ERechnungToolkit\Enums\{GaebAwardCategory, GaebChangeOrderStatus, GaebItemType, GaebPhase};
-use ERechnungToolkit\Helper\Gaeb\{GaebCalculator, GaebOrdinals, GaebTakeoffRecord};
+use ERechnungToolkit\Helper\Gaeb\{GaebCalculator, GaebFormattedText, GaebOrdinals, GaebTakeoffRecord};
 use InvalidArgumentException;
 
 /**
@@ -655,7 +655,8 @@ final class GaebDaXmlGenerator {
         $chunks = preg_split('/\[\[TC:([^\]]+)\]\]/', $longText, -1, PREG_SPLIT_DELIM_CAPTURE) ?: [];
         foreach ($chunks as $i => $chunk) {
             if ($i % 2 === 0) {
-                $text = trim($chunk);
+                // Der Umbruch vor und nach einer Textergänzung gehört zum Text.
+                $text = trim($chunk, " \t");
                 if ($text !== '' && !$complementsOnly) {
                     $detail->appendChild($this->htmlText($dom, 'Text', $text));
                 }
@@ -1289,7 +1290,10 @@ final class GaebDaXmlGenerator {
         $el = $dom->createElement('CostType');
         $el->setAttribute('Key', $costType->getKey());
         if ($costType->getDescription() !== null) {
-            $el->appendChild($this->htmlText($dom, 'CostDescription', $costType->getDescription()));
+            // Diese Beschreibung ist selbst der Absatz (tgpMLText): kein `p` darin.
+            $description = $dom->createElement('CostDescription');
+            GaebFormattedText::append($dom, $description, $costType->getDescription());
+            $el->appendChild($description);
         }
         if ($costType->getUnit() !== null) {
             $el->appendChild($this->textElement($dom, 'CostTypeUnit', mb_substr($costType->getUnit(), 0, 4)));
@@ -1380,8 +1384,7 @@ final class GaebDaXmlGenerator {
     private function htmlText(DOMDocument $dom, string $name, string $value): DOMElement {
         $wrapper = $dom->createElement($name);
         $p = $dom->createElement('p');
-        $span = $dom->createElement('span', htmlspecialchars($value, ENT_XML1));
-        $p->appendChild($span);
+        GaebFormattedText::append($dom, $p, $value);
         $wrapper->appendChild($p);
 
         return $wrapper;
