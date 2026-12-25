@@ -145,7 +145,8 @@ $line->getTaxCategoryCode(); // likewise next to getTaxCategory()
 The readers never replace an unknown code silently: units and VAT categories are
 kept and listed in `getNotices()`, an unknown document currency is refused with
 `UnsupportedCodeException` (a `RuntimeException`), because every amount depends
-on it.
+on it. `ZugferdPdfParser` returns `null` instead and names the reason in its
+`getNotices()`.
 
 ## Supported Profiles
 
