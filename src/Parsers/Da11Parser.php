@@ -14,7 +14,7 @@ namespace ERechnungToolkit\Parsers;
 
 use ERechnungToolkit\Entities\Gaeb\{GaebBoq, GaebItem, GaebTakeoffLine};
 use ERechnungToolkit\Enums\{GaebItemType, GaebPhase};
-use ERechnungToolkit\Helper\Gaeb\GaebTakeoffRecord;
+use ERechnungToolkit\Helper\Gaeb\{GaebOrdinalMask, GaebTakeoffRecord};
 
 /**
  * Reads a DA11 file - the quantity survey of the GAEB 90 world, and the direct
@@ -80,8 +80,9 @@ final class Da11Parser {
                 continue;
             }
 
-            $reference = $this->field($row, [2, 9]);
-            if ($reference === null) {
+            // Rechtsbündig in ihrer Stufe: führende Leerzeichen gehören zur Stelle.
+            $reference = rtrim(mb_substr($row, 2, 9));
+            if ($reference === '') {
                 continue;
             }
             if (!isset($byReference[$reference])) {
@@ -104,6 +105,7 @@ final class Da11Parser {
             projectName: $projectName,
             phaseCode: GaebPhase::QuantitySurvey->value,
             items: $items,
+            ordinalMask: $mask,
         );
     }
 
@@ -132,34 +134,13 @@ final class Da11Parser {
      * as written - guessing a structure would invent groups that are not there.
      */
     private function formatReference(string $reference, ?string $mask): string {
-        if ($mask === null || $mask === '') {
-            return $reference;
-        }
+        $split = GaebOrdinalMask::fromString($mask)?->split($reference);
+        $parts = $split === null ? [] : array_filter(
+            [...$split['groups'], $split['item'], $split['index']],
+            static fn (string $part): bool => $part !== ''
+        );
 
-        $parts = [];
-        $current = '';
-        $previous = null;
-        $padded = $reference . str_repeat(' ', max(0, mb_strlen($mask) - mb_strlen($reference)));
-
-        for ($i = 0; $i < mb_strlen($mask); $i++) {
-            $placeholder = mb_substr($mask, $i, 1);
-            if ($placeholder === '0') {
-                continue;
-            }
-            if ($previous !== null && $placeholder !== $previous) {
-                $parts[] = $current;
-                $current = '';
-            }
-            $current .= mb_substr($padded, $i, 1);
-            $previous = $placeholder;
-        }
-        if ($current !== '') {
-            $parts[] = $current;
-        }
-
-        $parts = array_values(array_filter(array_map(trim(...), $parts), static fn (string $p): bool => $p !== ''));
-
-        return $parts === [] ? $reference : implode('.', $parts);
+        return $parts === [] ? trim($reference) : implode('.', $parts);
     }
 
     /** @param array{int, int} $field offset and length */

@@ -12,8 +12,11 @@ declare(strict_types=1);
 
 namespace Tests\Parsers;
 
+use ERechnungToolkit\Entities\Gaeb\GaebItem;
+use ERechnungToolkit\Enums\GaebItemType;
 use ERechnungToolkit\Helper\Gaeb\GaebCalculator;
 use ERechnungToolkit\Parsers\Gaeb90Parser;
+use InvalidArgumentException;
 use Tests\Contracts\BaseTestCase;
 
 /**
@@ -237,5 +240,146 @@ class Gaeb90ParserTest extends BaseTestCase {
         $this->assertSame(['41' => 1, '42' => 1], $this->parser->unknownRecordTypes($this->file([
             $this->opening('81'), 'T0', 'T1 x', 'T9', '20', '311111', '411112x', '42  1', '99',
         ])));
+    }
+
+    /** Eröffnungssatz mit freier OZ-Maske. */
+    private function masked(string $phase, string $mask): string {
+        return str_pad('00', 10) . $phase . str_pad('Musterprojekt', 50) . str_pad($mask, 9, '0') . '90';
+    }
+
+    /** nach-08: Die zweite Position unter derselben Ordnungszahl überschrieb die erste. */
+    public function test_a_second_item_with_the_same_number_is_refused(): void {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessageMatches('/Satz 4 führt eine zweite Position unter derselben Ordnungszahl/');
+        $this->parser->parse($this->file([
+            $this->opening('83'),
+            '21111100101NNN         00000051300m2  ',
+            '25Boden loesen',
+            '21111100101NNN         00000001000St  ',
+        ]));
+    }
+
+    public function test_a_second_price_with_the_same_number_is_refused(): void {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessageMatches('/Satz 3 führt eine zweite Preiszeile/');
+        $this->parser->parse($this->file([
+            $this->opening('84'),
+            '2311110010 00000004953 000000025409',
+            '2311110010 00000009999 000000099999',
+        ]));
+    }
+
+    /** nach-08: Positionsart, Bedarfsart, Gruppe und laufende Nummer stehen in den Spalten 12 bis 18. */
+    public function test_reads_the_kind_of_an_item(): void {
+        $items = $this->parser->parse($this->file([
+            $this->opening('83'),
+            '2111110010 NNN         00000001000St  ',
+            '2111110020 NEN         00000001000St  ',
+            '2111110030 NMN         00000001000St  ',
+            '2111110040 GNN007      00000001000St  ',
+            '2111110050 ANN0072     00000001000St  ',
+            '2111110060 SNN         00000001000h   ',
+        ]))->getItems();
+
+        $this->assertSame(
+            [GaebItemType::Standard, GaebItemType::Optional, GaebItemType::Optional, GaebItemType::Base, GaebItemType::Alternative, GaebItemType::Standard],
+            array_map(static fn (GaebItem $item): GaebItemType => $item->getType(), $items)
+        );
+        $this->assertSame([null, 'WithoutTotal', 'WithTotal', null, null, null], array_map(static fn (GaebItem $item): ?string => $item->getProvisionKind(), $items));
+        $this->assertSame([null, null, null, '7', '7', null], array_map(static fn (GaebItem $item): ?string => $item->getAlternativeGroup(), $items));
+        $this->assertSame([null, null, null, 0, 2, null], array_map(static fn (GaebItem $item): ?int => $item->getAlternativeNo(), $items));
+        $this->assertSame([false, false, false, false, false, true], array_map(static fn (GaebItem $item): bool => $item->isHourlyItem(), $items));
+    }
+
+    /** N6-18: Das Minus steht vor dem Betrag; die alte Schreibweise dieses Toolkits bleibt lesbar. */
+    public function test_reads_negative_prices(): void {
+        $items = $this->parser->parse($this->file([
+            $this->opening('84'),
+            '2311110010 -00000012345-000000004321',
+            '2311110020 00000-1235  00000000-4321',
+            '2311110030 00000012345 000000004321',
+        ]))->getItems();
+
+        $this->assertSame('-12.3450', $items[0]->getUnitPrice()?->getAmount());
+        $this->assertSame('-43.2100', $items[0]->getTotalPrice()?->getAmount());
+        $this->assertSame('-12.3500', $items[1]->getUnitPrice()?->getAmount());
+        $this->assertSame('-43.2100', $items[1]->getTotalPrice()?->getAmount());
+        $this->assertSame('123.4500', $items[2]->getUnitPrice()?->getAmount());
+    }
+
+    /** N6-18: Was keine Zahl ist, bleibt leer und wird mit Satz und Feld genannt - ohne den Inhalt. */
+    public function test_unreadable_numbers_are_reported(): void {
+        $boq = $this->parser->parse($this->file([
+            $this->opening('86'),
+            '2111110010 NNN         0000X051300m2  ',
+            '2311110010 0000X04953  000000025409',
+            '2311110099 00000004953 000000025409',
+        ]));
+
+        $this->assertNull($boq->getItems()[0]->getQuantity());
+        $this->assertNull($boq->getItems()[0]->getUnitPrice());
+        $this->assertSame('254.0900', $boq->getItems()[0]->getTotalPrice()?->getAmount());
+        $this->assertEqualsCanonicalizing([
+            'Satz 3: Das Feld Einheitspreis ist keine Zahl und bleibt leer.',
+            'Satz 2: Das Feld Menge ist keine Zahl und bleibt leer.',
+            '1 Preissätze nennen eine Ordnungszahl, zu der die Datei keine Position führt.',
+        ], $boq->getWarnings());
+    }
+
+    /** Gegenprobe: Eine gewöhnliche Datei liest sich ohne Meldung. */
+    public function test_a_plain_file_has_no_warnings(): void {
+        $this->assertSame([], $this->parser->parse($this->award())->getWarnings());
+        $this->assertSame('1122PPPPI', $this->parser->parse($this->award())->getOrdinalMask());
+    }
+
+    /** N6-16: Eine Position mit Index gehört zur Gruppe, nicht zur Position ohne Index. */
+    public function test_the_mask_decides_the_group(): void {
+        $items = $this->parser->parse($this->file([
+            $this->masked('83', '112233PPI'),
+            '21010203 1 NNN         00000001000St  ',
+            '21010203 1ANNN         00000001000St  ',
+        ]))->getItems();
+
+        $this->assertSame(['01.02.03.1', '01.02.03.1.A'], array_map(static fn (GaebItem $item): string => $item->getReference(), $items));
+        $this->assertSame(['01.02.03', '01.02.03'], array_map(static fn (GaebItem $item): ?string => $item->getSectionReference(), $items));
+    }
+
+    /** Ältere Dateien schreiben einen Hinweis als Satz 21 der Art H ohne Ordnungszahl. */
+    public function test_an_item_record_without_number_is_a_note(): void {
+        $items = $this->parser->parse($this->file([
+            $this->opening('85'),
+            '1111       N',
+            '21         NNH',
+            '26   Hinweis zum Titel',
+            '2111110010 NNN         00000001000St  ',
+        ]))->getItems();
+
+        $this->assertSame(['11.H01', '11.11.0010'], array_map(static fn (GaebItem $item): string => $item->getReference(), $items));
+        $this->assertSame(GaebItemType::Note, $items[0]->getType());
+        $this->assertSame('Hinweis zum Titel', trim((string) $items[0]->getLongText()));
+    }
+
+    /** Ein Kurztext über mehrere Sätze ist ein Text; die Nummer der Textergänzung gehört nicht dazu. */
+    public function test_a_short_text_may_take_several_records(): void {
+        $item = $this->parser->parse($this->file([
+            $this->opening('83'),
+            '2111110010 NNN         00000001000St  ',
+            '25' . str_pad('Boden loesen und', 70) . '01',
+            '25seitlich lagern 24',
+        ]))->getItems()[0];
+
+        $this->assertSame('Boden loesen und seitlich lagern 24', $item->getShortText());
+    }
+
+    /** Ein Zuschlag bleibt eine Position mit Betrag und wird genannt. */
+    public function test_a_markup_item_is_named(): void {
+        $boq = $this->parser->parse($this->file([
+            $this->opening('86'),
+            '2111110010 NNN     Z   00000001000St  ',
+            '2311110010             000000025409',
+        ]));
+
+        $this->assertSame(['Satz 2: Die Zuschlagsposition wird als Position mit festem Betrag gelesen.'], $boq->getWarnings());
+        $this->assertSame('254.09', (new GaebCalculator)->documentTotal($boq)->getAmount());
     }
 }

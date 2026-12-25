@@ -13,9 +13,11 @@ declare(strict_types=1);
 namespace ERechnungToolkit\Parsers;
 
 use CommonToolkit\Enums\CurrencyCode;
+use CommonToolkit\Helper\Data\NumberHelper;
 use CommonToolkit\ValueObjects\Money;
 use ERechnungToolkit\Entities\Gaeb\{GaebBoq, GaebItem, GaebSection, GaebSubDescription};
 use ERechnungToolkit\Enums\GaebItemType;
+use ERechnungToolkit\Helper\Gaeb\GaebOrdinalMask;
 use InvalidArgumentException;
 
 /**
@@ -34,13 +36,19 @@ use InvalidArgumentException;
  * | `00` | 11-12 / 63-71 / 72-73 | phase, ordinal number mask, edition year |
  * | `11` | 3-11 | ordinal number of a group |
  * | `12` | 3-74 | label of the group |
- * | `21` | 3-11 / 12-14 / 24-34 / 35-38 | ordinal number, item kinds, quantity (8,3), unit |
+ * | `21` | 3-11 / 12-14 / 15-18 / 24-34 / 35-38 | ordinal number, item kinds, group and number of alternatives, quantity (8,3), unit |
  * | `23` | 3-11 / 13-22 / 23 / 25-36 | ordinal number, unit price (8,2), tenth of a cent, total (10,2) |
- * | `25` / `26` | 3-74 | short text, long text |
+ * | `25` | 3-72 / 73-74 | short text (one item may have several records), number of its text complement |
+ * | `26` | 3-74 | long text, columns 3 to 5 naming its text complement |
  * | `T0` / `T1` / `T9` | 3-74 | start, text and end of the contractual terms ahead of `00` |
  * | `20` | - | start of a note; its `25`/`26` records belong to the note, not to the item above |
  * | `31` | 3-11 | end of the group with this ordinal number |
  * | `99` | last columns | number of items - the reader checks itself against it |
+ *
+ * A minus sits in the column ahead of its number, as the group totals (`32`)
+ * show it. What is no number at all is reported by {@see GaebBoq::getWarnings()}
+ * and missing in the result; an ordinal number that names two items refuses the
+ * file, because their prices could not be told apart.
  *
  * The result is the same {@see GaebBoq} the DA XML reader produces, so
  * everything downstream stays untouched.
@@ -66,6 +74,14 @@ final class Gaeb90Parser {
     /** Prices keep the tenth of a cent, so money is held with four decimals. */
     private const MONEY_SCALE = 4;
 
+    private const NORMAL_ITEM = ['type' => GaebItemType::Standard, 'provisionKind' => null, 'alternativeGroup' => null, 'alternativeNo' => null, 'hourlyItem' => false];
+
+    /** @var list<string> */
+    private array $warnings = [];
+
+    /**
+     * @throws InvalidArgumentException If the content is no GAEB 90 document or names an ordinal number twice
+     */
     public function parse(string $content, CurrencyCode $currency = CurrencyCode::Euro): GaebBoq {
         $records = $this->records($content);
         if ($records === []) {
@@ -73,9 +89,11 @@ final class Gaeb90Parser {
         }
 
         $opening = $this->firstOfType($records, '00');
-        $mask = $opening !== null ? trim(mb_substr($opening, 62, 9)) : '';
+        $maskText = $opening !== null ? trim(mb_substr($opening, 62, 9)) : '';
+        $mask = GaebOrdinalMask::fromString($maskText);
         $phaseCode = $opening !== null ? trim(mb_substr($opening, 10, 2)) : null;
 
+        $this->warnings = [];
         $sections = [];
         $items = [];
         $prices = $this->prices($records, $currency, $mask);
@@ -122,7 +140,7 @@ final class Gaeb90Parser {
             }
 
             if ($type === '11') {
-                $lastGroup = $this->reference(mb_substr($record, 2, 9), $mask);
+                $lastGroup = $this->reference(mb_substr($record, 2, 9), $mask)['reference'];
                 $labels[$lastGroup] = null;
                 $openGroup = $lastGroup;
                 $owner = 'none';
@@ -131,15 +149,16 @@ final class Gaeb90Parser {
             }
 
             if ($type === '31') {
-                $openGroup = $this->parentOf($this->reference(mb_substr($record, 2, 9), $mask));
+                $openGroup = $this->parentOf($this->reference(mb_substr($record, 2, 9), $mask)['reference']);
                 $owner = 'none';
 
                 continue;
             }
 
             // Hinweistext: eigene Einheit wie `Remark` in DA XML, mit einer
-            // H-Stufe unter der offenen Gruppe statt einer Ordnungszahl.
-            if ($type === '20') {
+            // H-Stufe unter der offenen Gruppe statt einer Ordnungszahl. Ältere
+            // Dateien schreiben ihn als Satz 21 der Art H ohne Ordnungszahl.
+            if ($type === '20' || ($type === '21' && mb_substr($record, 13, 1) === 'H' && trim(mb_substr($record, 2, 9)) === '')) {
                 $key = $openGroup ?? '';
                 $noteNumbers[$key] = ($noteNumbers[$key] ?? 0) + 1;
                 $lastNote = ($openGroup !== null ? $openGroup . '.' : '') . sprintf('H%02d', $noteNumbers[$key]);
@@ -165,15 +184,20 @@ final class Gaeb90Parser {
             }
 
             if ($type === '21') {
-                $reference = $this->reference(mb_substr($record, 2, 9), $mask);
+                ['reference' => $reference, 'section' => $section] = $this->reference(mb_substr($record, 2, 9), $mask);
+                if (isset($items[$reference])) {
+                    throw $this->duplicate($record, 'Position');
+                }
                 $lastItem = $reference;
                 $owner = 'item';
                 $longTexts[$reference] = [];
                 $items[$reference] = [
                     'reference' => $reference,
-                    'quantity' => $this->decimal(mb_substr($record, 23, 11), self::QUANTITY_SCALE),
+                    'section' => $section,
+                    'quantity' => $this->number($record, 23, 11, self::QUANTITY_SCALE, 'Menge'),
                     'unit' => trim(mb_substr($record, 34, 4)) ?: null,
                     'position' => $counters['item']++,
+                    ...$this->kinds($record),
                 ];
 
                 continue;
@@ -185,7 +209,7 @@ final class Gaeb90Parser {
             if ($type === '24' && $lastItem !== null) {
                 $subs[$lastItem][] = [
                     'no' => trim(mb_substr($record, 2, 2)) ?: null,
-                    'quantity' => $this->decimal(mb_substr($record, 5, 11), self::QUANTITY_SCALE),
+                    'quantity' => $this->number($record, 5, 11, self::QUANTITY_SCALE, 'Menge der Unterbeschreibung'),
                     'unit' => trim(mb_substr($record, 16, 4)) ?: null,
                 ];
                 $owner = 'sub';
@@ -201,7 +225,9 @@ final class Gaeb90Parser {
                 default => null,
             };
             if ($type === '25' && $textOwner !== null) {
-                $shortTexts[$textOwner] = trim($body);
+                // Die letzten zwei Stellen nennen die Textergänzung im Kurztext.
+                $body = preg_replace('/^(.{69} )\d\d$/u', '$1', $body) ?? $body;
+                $shortTexts[$textOwner] = trim(($shortTexts[$textOwner] ?? '') . ' ' . trim($body));
 
                 continue;
             }
@@ -226,11 +252,17 @@ final class Gaeb90Parser {
             foreach ($prices as $reference => $price) {
                 $items[$reference] = [
                     'reference' => (string) $reference,
+                    'section' => $price['section'],
                     'quantity' => null,
                     'unit' => null,
                     'position' => $counters['item']++,
+                    ...self::NORMAL_ITEM,
                 ];
             }
+        }
+        $orphans = count(array_diff_key($prices, $items));
+        if ($orphans > 0) {
+            $this->warnings[] = "{$orphans} Preissätze nennen eine Ordnungszahl, zu der die Datei keine Position führt.";
         }
 
         $entities = [];
@@ -238,14 +270,18 @@ final class Gaeb90Parser {
             $long = implode("\n", $longTexts[$reference] ?? []);
             $entities[] = new GaebItem(
                 reference: $item['reference'],
-                sectionReference: $this->parentOf($item['reference']),
-                type: GaebItemType::Standard,
+                sectionReference: $item['section'],
+                type: $item['type'],
                 shortText: $shortTexts[$reference] ?? null,
                 longText: trim($long) === '' ? null : $long,
                 quantity: $item['quantity'],
                 unit: $item['unit'],
                 unitPrice: $prices[$reference]['unit'] ?? null,
                 totalPrice: $prices[$reference]['total'] ?? null,
+                provisionKind: $item['provisionKind'],
+                alternativeGroup: $item['alternativeGroup'],
+                alternativeNo: $item['alternativeNo'],
+                hourlyItem: $item['hourlyItem'],
                 position: $item['position'],
                 subDescriptions: array_map(
                     static fn (array $sub): GaebSubDescription => new GaebSubDescription($sub['no'], $sub['quantity'], $sub['unit']),
@@ -276,7 +312,64 @@ final class Gaeb90Parser {
                 array_map(static fn (array $lines): string => trim(implode("\n", $lines), "\n"), $preamble),
                 static fn (string $text): bool => trim($text) !== ''
             )),
+            ordinalMask: $maskText !== '' ? $maskText : null,
+            warnings: $this->warnings,
         );
+    }
+
+    /**
+     * Columns 12 to 20 of an item record: normal, base or alternative item or
+     * hourly work, then the provisional kind, then the group of alternatives
+     * and the number within it. In column 20 a `Z` marks a markup item.
+     *
+     * @return array{type: GaebItemType, provisionKind: ?string, alternativeGroup: ?string, alternativeNo: ?int, hourlyItem: bool}
+     */
+    private function kinds(string $record): array {
+        $kind = mb_substr($record, 11, 1);
+        $provision = match (mb_substr($record, 12, 1)) {
+            'E' => 'WithoutTotal',
+            'M' => 'WithTotal',
+            default => null,
+        };
+
+        $isAlternative = $kind === 'G' || $kind === 'A';
+        $group = $isAlternative ? trim(mb_substr($record, 14, 3)) : '';
+        $number = trim(mb_substr($record, 17, 1));
+
+        // Ein Zuschlag trägt nur einen Gesamtbetrag. Als Zuschlagsposition
+        // fiele er aus jeder Summe (siehe GaebCalculator), deshalb bleibt er
+        // hier eine Position mit Betrag - und wird genannt.
+        if (mb_substr($record, 19, 1) === 'Z') {
+            $this->warnings[] = "Satz {$this->recordNumber($record)}: Die Zuschlagsposition wird als Position mit festem Betrag gelesen.";
+        }
+
+        return [
+            'type' => match (true) {
+                $provision !== null => GaebItemType::Optional,
+                $kind === 'G' => GaebItemType::Base,
+                $kind === 'A' => GaebItemType::Alternative,
+                default => GaebItemType::Standard,
+            },
+            'provisionKind' => $provision,
+            'alternativeGroup' => $group === '' ? null : (ltrim($group, '0') ?: '0'),
+            'alternativeNo' => match (true) {
+                $kind === 'G' => 0,
+                $kind === 'A' && ctype_digit($number) => (int) $number,
+                default => null,
+            },
+            'hourlyItem' => $kind === 'S',
+        ];
+    }
+
+    private function duplicate(string $record, string $what): InvalidArgumentException {
+        return new InvalidArgumentException(
+            "GAEB-90-Datei nicht eindeutig: Satz {$this->recordNumber($record)} führt eine zweite {$what} unter derselben Ordnungszahl."
+        );
+    }
+
+    /** Running number of a record - names the place without quoting the content. */
+    private function recordNumber(string $record): string {
+        return ltrim(trim(mb_substr($record, 74, 6)), '0') ?: '?';
     }
 
     /**
@@ -364,28 +457,36 @@ final class Gaeb90Parser {
      * Prices of the bid records (`23`).
      *
      * @param  list<string>  $records
-     * @return array<string, array{unit: ?Money, total: ?Money}>
+     * @return array<string, array{section: ?string, unit: ?Money, total: ?Money}>
      */
-    private function prices(array $records, CurrencyCode $currency, string $mask): array {
+    private function prices(array $records, CurrencyCode $currency, ?GaebOrdinalMask $mask): array {
         $prices = [];
         foreach ($records as $record) {
             if (mb_substr($record, 0, 2) !== '23') {
                 continue;
             }
 
-            $unit = $this->decimal(mb_substr($record, 12, 10), self::PRICE_SCALE);
+            ['reference' => $reference, 'section' => $section] = $this->reference(mb_substr($record, 2, 9), $mask);
+            if (isset($prices[$reference])) {
+                throw $this->duplicate($record, 'Preiszeile');
+            }
+
+            $unit = $this->number($record, 12, 10, self::PRICE_SCALE, 'Einheitspreis');
             $tenth = trim(mb_substr($record, 22, 1));
             if ($unit !== null && is_numeric($unit) && ctype_digit($tenth)) {
                 // The eleventh column holds a tenth of a cent - dropping it
                 // changes the price of every item that uses it.
-                $unit = bcadd($unit, bcdiv($tenth, '1000', 4), 4);
+                $part = NumberHelper::dividePrecise($tenth, '1000', self::MONEY_SCALE);
+                $unit = str_starts_with($unit, '-')
+                    ? NumberHelper::subtractPrecise($unit, $part, self::MONEY_SCALE)
+                    : NumberHelper::addPrecise($unit, $part, self::MONEY_SCALE);
             }
 
-            $prices[$this->reference(mb_substr($record, 2, 9), $mask)] = [
+            $total = $this->number($record, 24, 12, self::PRICE_SCALE, 'Gesamtbetrag');
+            $prices[$reference] = [
+                'section' => $section,
                 'unit' => $unit !== null ? Money::of($unit, $currency, self::MONEY_SCALE) : null,
-                'total' => ($total = $this->decimal(mb_substr($record, 24, 12), self::PRICE_SCALE)) !== null
-                    ? Money::of($total, $currency, self::MONEY_SCALE)
-                    : null,
+                'total' => $total !== null ? Money::of($total, $currency, self::MONEY_SCALE) : null,
             ];
         }
 
@@ -404,36 +505,27 @@ final class Gaeb90Parser {
     }
 
     /**
-     * Ordinal number as the XML side writes it. The mask of the opening record
-     * says which columns form which level (`1122PPPPI`: two levels of two
-     * digits, four for the item counter, one for the index); without a mask the
-     * raw digits are kept so that price records still match their items.
+     * Ordinal number as the XML side writes it, and the group it belongs to.
+     * The mask of the opening record says which columns form which level
+     * (`1122PPPPI`: two levels of two digits, four for the item counter, one
+     * for the index); without a mask the raw digits are kept so that price
+     * records still match their items.
+     *
+     * @return array{reference: string, section: ?string}
      */
-    private function reference(string $raw, string $mask): string {
-        $raw = rtrim($raw);
-        if ($mask === '' || strlen($mask) < strlen($raw)) {
-            return trim($raw);
+    private function reference(string $raw, ?GaebOrdinalMask $mask): array {
+        $parts = $mask?->split($raw);
+        if ($parts === null) {
+            return ['reference' => trim($raw), 'section' => null];
         }
 
-        $parts = [];
-        $current = '';
-        $previous = null;
-        foreach (str_split($mask) as $index => $marker) {
-            $char = substr($raw, $index, 1);
-            if ($marker !== $previous && $current !== '') {
-                $parts[] = $current;
-                $current = '';
-            }
-            $current .= $char;
-            $previous = $marker;
-        }
-        if ($current !== '') {
-            $parts[] = $current;
-        }
+        $filled = static fn (string $part): bool => $part !== '';
+        $groups = array_filter($parts['groups'], $filled);
 
-        $parts = array_values(array_filter(array_map('trim', $parts), static fn (string $p): bool => $p !== ''));
-
-        return implode('.', $parts);
+        return [
+            'reference' => implode('.', array_filter([...$groups, $parts['item'], $parts['index']], $filled)),
+            'section' => $groups === [] ? null : implode('.', $groups),
+        ];
     }
 
     /** Parent of an ordinal number: everything but its last level. */
@@ -443,17 +535,33 @@ final class Gaeb90Parser {
         return $position === false ? null : substr($reference, 0, $position);
     }
 
-    /** Fixed point field: digits only, the last places are decimals. */
-    private function decimal(string $raw, int $scale): ?string {
-        $raw = trim($raw);
-        if ($raw === '' || !ctype_digit($raw)) {
+    /**
+     * Fixed point field: digits only, the last places are decimals, a minus in
+     * the column ahead of it. Blank means "not given"; anything else that is no
+     * number is reported.
+     *
+     * @param int $offset first column of the field, counted from zero
+     */
+    private function number(string $record, int $offset, int $length, int $scale, string $what): ?string {
+        $raw = trim(mb_substr($record, $offset, $length));
+        if ($raw === '') {
             return null;
         }
 
-        $raw = str_pad($raw, $scale + 1, '0', STR_PAD_LEFT);
-        $whole = substr($raw, 0, -$scale);
-        $fraction = substr($raw, -$scale);
+        // Bis 0.25 schrieb dieses Toolkit das Minus in die Ziffern: 00000-1235.
+        $negative = mb_substr($record, $offset - 1, 1) === '-';
+        if (preg_match('/^0*-(\d+)$/', $raw, $matches) === 1) {
+            $negative = true;
+            $raw = $matches[1];
+        }
+        if (!ctype_digit($raw)) {
+            $this->warnings[] = "Satz {$this->recordNumber($record)}: Das Feld {$what} ist keine Zahl und bleibt leer.";
 
-        return ltrim($whole, '0') === '' ? '0.' . $fraction : ltrim($whole, '0') . '.' . $fraction;
+            return null;
+        }
+
+        $raw = str_pad(ltrim($raw, '0'), $scale + 1, '0', STR_PAD_LEFT);
+
+        return ($negative ? '-' : '') . substr($raw, 0, -$scale) . '.' . substr($raw, -$scale);
     }
 }
