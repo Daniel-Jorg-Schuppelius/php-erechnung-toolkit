@@ -17,6 +17,8 @@ use DOMDocument;
 use DOMElement;
 use ERechnungToolkit\Contracts\{DnsNaptrResolverInterface, SmpHttpClientInterface};
 use ERechnungToolkit\Enums\SmlZone;
+use ERechnungToolkit\Exceptions\MalformedXmlException;
+use ERechnungToolkit\Helper\XmlLoader;
 use ERRORToolkit\Traits\ErrorLog;
 use Exception;
 use InvalidArgumentException;
@@ -317,19 +319,11 @@ final class SmpLookup {
     }
 
     private function loadDocument(string $xml): DOMDocument {
-        $document = new DOMDocument;
-        $previous = libxml_use_internal_errors(true);
         try {
-            // LIBXML_NONET: keine Netzzugriffe beim Laden (XXE-/SSRF-Härtung).
-            if (!$document->loadXML($xml, LIBXML_NONET)) {
-                $this->logErrorAndThrow(RuntimeException::class, 'SMP-Antwort konnte nicht als XML geladen werden.');
-            }
-        } finally {
-            libxml_clear_errors();
-            libxml_use_internal_errors($previous);
+            return XmlLoader::load($xml);
+        } catch (MalformedXmlException) {
+            $this->logErrorAndThrow(RuntimeException::class, 'SMP-Antwort konnte nicht als XML geladen werden.');
         }
-
-        return $document;
     }
 
     private function rootElement(string $xml, string $expectedLocalName): DOMElement {

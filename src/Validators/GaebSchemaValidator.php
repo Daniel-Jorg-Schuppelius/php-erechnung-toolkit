@@ -12,7 +12,8 @@ declare(strict_types=1);
 
 namespace ERechnungToolkit\Validators;
 
-use DOMDocument;
+use ERechnungToolkit\Exceptions\MalformedXmlException;
+use ERechnungToolkit\Helper\XmlLoader;
 use ERRORToolkit\Traits\ErrorLog;
 
 /**
@@ -74,13 +75,8 @@ final class GaebSchemaValidator {
      * @return array{phase: string, version: string}|null
      */
     public function detect(string $xml): ?array {
-        $previous = libxml_use_internal_errors(true);
         try {
-            $dom = new DOMDocument;
-            if (!$dom->loadXML($xml, LIBXML_NONET)) {
-                return null;
-            }
-
+            $dom = XmlLoader::load($xml);
             $namespace = $dom->documentElement?->namespaceURI;
             if ($namespace === null) {
                 return null;
@@ -97,9 +93,8 @@ final class GaebSchemaValidator {
             }
 
             return null;
-        } finally {
-            libxml_clear_errors();
-            libxml_use_internal_errors($previous);
+        } catch (MalformedXmlException) {
+            return null;
         }
     }
 
@@ -177,9 +172,12 @@ final class GaebSchemaValidator {
 
         $previous = libxml_use_internal_errors(true);
         try {
-            $dom = new DOMDocument;
-            if (!$dom->loadXML($xml, LIBXML_NONET)) {
-                return $this->collectErrors('XML konnte nicht geladen werden.');
+            try {
+                $dom = XmlLoader::load($xml);
+            } catch (MalformedXmlException $e) {
+                return $this->collectErrors($e->getCode() === MalformedXmlException::DOCUMENT_TYPE
+                    ? 'XML mit Dokumenttypdeklaration (DOCTYPE) wird nicht geprüft.'
+                    : 'XML konnte nicht geladen werden.');
             }
 
             libxml_clear_errors();

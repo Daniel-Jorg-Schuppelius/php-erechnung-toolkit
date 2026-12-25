@@ -18,7 +18,6 @@ use DOMElement;
 use DOMNode;
 use DOMXPath;
 use ERechnungToolkit\Entities\{Party, PostalAddress};
-use ERechnungToolkit\Exceptions\MalformedXmlException;
 use Exception;
 use InvalidArgumentException;
 use RuntimeException;
@@ -30,6 +29,7 @@ use RuntimeException;
  */
 trait OpenTransReaderTrait {
     use CodeReadingTrait;
+    use ForeignXmlTrait;
 
     private DOMDocument $dom;
     private DOMXPath $xpath;
@@ -37,19 +37,7 @@ trait OpenTransReaderTrait {
     /** Loads the XML and checks the openTRANS root element. */
     private function loadOpenTrans(string $xml, string $rootName): void {
         $this->notices = [];
-        $this->dom = new DOMDocument;
-
-        $internalErrors = libxml_use_internal_errors(true);
-        $loaded = $this->dom->loadXML($xml, LIBXML_NONET);
-        if (!$loaded) {
-            $errors = libxml_get_errors();
-            libxml_clear_errors();
-            libxml_use_internal_errors($internalErrors);
-            // Kein XML ist für Eingangskanäle Alltag (PDF oder Text unter XML-Namen) — der Aufrufer entscheidet über den Schweregrad.
-            $this->logInfo('Input is not well-formed XML', ['error' => isset($errors[0]) ? trim($errors[0]->message) : null]);
-            throw MalformedXmlException::fromLibxml($errors);
-        }
-        libxml_use_internal_errors($internalErrors);
+        $this->dom = $this->loadForeignXml($xml);
 
         $root = $this->dom->documentElement;
         if ($root === null || $root->namespaceURI !== 'http://www.opentrans.org/XMLSchema/2.1' || $root->localName !== $rootName) {

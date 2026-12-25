@@ -13,11 +13,13 @@ declare(strict_types=1);
 namespace ERechnungToolkit\Parsers;
 
 use CommonToolkit\Enums\CurrencyCode;
-use CommonToolkit\Helper\Data\{NumberHelper, XmlHelper};
+use CommonToolkit\Helper\Data\NumberHelper;
 use CommonToolkit\ValueObjects\Money;
 use ERechnungToolkit\Entities\Gaeb\{GaebBoq, GaebCatalog, GaebCatalogAssignment, GaebChangeOrder, GaebCostApproach, GaebCostType, GaebItem, GaebOrder, GaebOrderItem, GaebParty, GaebQuantitySplit, GaebSection, GaebSubDescription, GaebTakeoffLine, GaebTextComplement, GaebTotals, GaebUpComponent};
 use ERechnungToolkit\Enums\{GaebAlternativeBidStatus, GaebChangeOrderInitiator, GaebChangeOrderPhase, GaebChangeOrderStatus, GaebItemType, GaebMarkupType, GaebPhase};
+use ERechnungToolkit\Exceptions\MalformedXmlException;
 use ERechnungToolkit\Helper\Gaeb\GaebTakeoffRecord;
+use ERechnungToolkit\Helper\XmlLoader;
 use InvalidArgumentException;
 use SimpleXMLElement;
 
@@ -180,12 +182,14 @@ final class GaebDaXmlParser {
      * type definition, so a DOCTYPE is rejected outright.
      */
     private function load(string $xml): SimpleXMLElement {
-        if (preg_match('/<!DOCTYPE/i', $xml) === 1) {
-            throw new InvalidArgumentException('GAEB file contains an illegal DOCTYPE declaration.');
+        try {
+            $root = simplexml_import_dom(XmlLoader::load($this->stripNamespaces($xml)));
+        } catch (MalformedXmlException $e) {
+            throw new InvalidArgumentException($e->getCode() === MalformedXmlException::DOCUMENT_TYPE
+                ? 'GAEB file contains an illegal DOCTYPE declaration.'
+                : 'File is not a valid GAEB DA XML document.', previous: $e);
         }
-
-        $root = XmlHelper::safeLoadString($this->stripNamespaces($xml));
-        if ($root === false || $root->getName() !== 'GAEB') {
+        if ($root === null || $root->getName() !== 'GAEB') {
             throw new InvalidArgumentException('File is not a valid GAEB DA XML document.');
         }
 

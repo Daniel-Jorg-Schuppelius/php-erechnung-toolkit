@@ -16,11 +16,12 @@ use CommonToolkit\Enums\CurrencyCode;
 use CommonToolkit\Helper\Data\NumberHelper;
 use CommonToolkit\ValueObjects\Money;
 use DateTimeImmutable;
-use DOMDocument;
 use DOMElement;
 use DOMXPath;
 use ERechnungToolkit\Entities\IdsConnect\{IdsAddress, IdsCart, IdsCartItem, IdsRawMaterial};
 use ERechnungToolkit\Enums\{IdsItemCharacter, IdsReturnFlag};
+use ERechnungToolkit\Exceptions\MalformedXmlException;
+use ERechnungToolkit\Helper\XmlLoader;
 use ERRORToolkit\Traits\ErrorLog;
 use RuntimeException;
 
@@ -44,16 +45,15 @@ final class IdsCartParser {
 
     /** @throws RuntimeException */
     public function parse(string $xml): IdsCart {
-        $dom = new DOMDocument;
-        $internalErrors = libxml_use_internal_errors(true);
-        $loaded = $dom->loadXML(trim($xml), LIBXML_NONET);
-        libxml_clear_errors();
-        libxml_use_internal_errors($internalErrors);
-        if (!$loaded || $dom->documentElement === null) {
-            throw new RuntimeException('IDS-Warenkorb ist kein gültiges XML.');
+        try {
+            $dom = XmlLoader::load(trim($xml));
+        } catch (MalformedXmlException $e) {
+            throw new RuntimeException($e->getCode() === MalformedXmlException::DOCUMENT_TYPE
+                ? 'IDS-Warenkorb mit DOCTYPE wird nicht verarbeitet.'
+                : 'IDS-Warenkorb ist kein gültiges XML.', previous: $e);
         }
-        if ($dom->doctype !== null) {
-            throw new RuntimeException('IDS-Warenkorb mit DOCTYPE wird nicht verarbeitet.');
+        if ($dom->documentElement === null) {
+            throw new RuntimeException('IDS-Warenkorb ist kein gültiges XML.');
         }
         if ($dom->documentElement->localName !== 'Warenkorb') {
             throw new RuntimeException('Wurzelelement „Warenkorb“ erwartet, gefunden: ' . $dom->documentElement->localName);

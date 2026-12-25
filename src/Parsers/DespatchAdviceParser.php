@@ -19,8 +19,7 @@ use DOMNode;
 use DOMXPath;
 use ERechnungToolkit\Entities\{DespatchAdvice, DespatchLine, Party, PostalAddress};
 use ERechnungToolkit\Enums\UnitCode;
-use ERechnungToolkit\Exceptions\MalformedXmlException;
-use ERechnungToolkit\Traits\CodeReadingTrait;
+use ERechnungToolkit\Traits\{CodeReadingTrait, ForeignXmlTrait};
 use ERRORToolkit\Traits\ErrorLog;
 use Exception;
 use InvalidArgumentException;
@@ -35,6 +34,7 @@ use RuntimeException;
 final class DespatchAdviceParser {
     use CodeReadingTrait;
     use ErrorLog;
+    use ForeignXmlTrait;
 
     private const DA_NS = 'urn:oasis:names:specification:ubl:schema:xsd:DespatchAdvice-2';
     private const CAC_NS = 'urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2';
@@ -48,19 +48,7 @@ final class DespatchAdviceParser {
      */
     public function parse(string $xml): DespatchAdvice {
         $this->notices = [];
-        $this->dom = new DOMDocument;
-
-        $internalErrors = libxml_use_internal_errors(true);
-        $loaded = $this->dom->loadXML($xml, LIBXML_NONET);
-        if (!$loaded) {
-            $errors = libxml_get_errors();
-            libxml_clear_errors();
-            libxml_use_internal_errors($internalErrors);
-            // Kein XML ist für Eingangskanäle Alltag (PDF oder Text unter XML-Namen) — der Aufrufer entscheidet über den Schweregrad.
-            $this->logInfo('Input is not well-formed XML', ['error' => isset($errors[0]) ? trim($errors[0]->message) : null]);
-            throw MalformedXmlException::fromLibxml($errors);
-        }
-        libxml_use_internal_errors($internalErrors);
+        $this->dom = $this->loadForeignXml($xml);
 
         $root = $this->dom->documentElement;
         if ($root === null || $root->namespaceURI !== self::DA_NS || $root->localName !== 'DespatchAdvice') {

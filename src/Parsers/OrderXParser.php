@@ -21,9 +21,8 @@ use DOMNode;
 use DOMXPath;
 use ERechnungToolkit\Entities\{Order, OrderLine, Party, PostalAddress};
 use ERechnungToolkit\Enums\{OrderProfile, UnitCode};
-use ERechnungToolkit\Exceptions\MalformedXmlException;
 use ERechnungToolkit\Helper\{DecimalText, LineAmountCalculator};
-use ERechnungToolkit\Traits\CodeReadingTrait;
+use ERechnungToolkit\Traits\{CodeReadingTrait, ForeignXmlTrait};
 use ERRORToolkit\Traits\ErrorLog;
 use Exception;
 use InvalidArgumentException;
@@ -37,6 +36,7 @@ use RuntimeException;
 final class OrderXParser {
     use CodeReadingTrait;
     use ErrorLog;
+    use ForeignXmlTrait;
 
     private const RSM_NS = 'urn:un:unece:uncefact:data:SCRDMCCBDACIOMessageStructure:100';
     private const RAM_NS = 'urn:un:unece:uncefact:data:standard:ReusableAggregateBusinessInformationEntity:128';
@@ -50,19 +50,7 @@ final class OrderXParser {
      */
     public function parse(string $xml): Order {
         $this->notices = [];
-        $this->dom = new DOMDocument;
-
-        $internalErrors = libxml_use_internal_errors(true);
-        $loaded = $this->dom->loadXML($xml, LIBXML_NONET);
-        if (!$loaded) {
-            $errors = libxml_get_errors();
-            libxml_clear_errors();
-            libxml_use_internal_errors($internalErrors);
-            // Kein XML ist für Eingangskanäle Alltag (PDF oder Text unter XML-Namen) — der Aufrufer entscheidet über den Schweregrad.
-            $this->logInfo('Input is not well-formed XML', ['error' => isset($errors[0]) ? trim($errors[0]->message) : null]);
-            throw MalformedXmlException::fromLibxml($errors);
-        }
-        libxml_use_internal_errors($internalErrors);
+        $this->dom = $this->loadForeignXml($xml);
 
         $root = $this->dom->documentElement;
         if ($root === null || $root->namespaceURI !== self::RSM_NS || $root->localName !== 'SCRDMCCBDACIOMessageStructure') {

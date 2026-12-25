@@ -14,13 +14,13 @@ namespace ERechnungToolkit\Validators;
 
 use CommonToolkit\Helper\FileSystem\{File, Folder};
 use CommonToolkit\Helper\Java;
-use DOMDocument;
 use DOMElement;
 use DOMNode;
 use DOMXPath;
 use ERechnungToolkit\Contracts\ValidatorInterface;
 use ERechnungToolkit\Enums\ValidationSeverity;
-use ERechnungToolkit\Helper\KositCommandHelper;
+use ERechnungToolkit\Exceptions\MalformedXmlException;
+use ERechnungToolkit\Helper\{KositCommandHelper, XmlLoader};
 use ERRORToolkit\Traits\ErrorLog;
 use RuntimeException;
 
@@ -224,15 +224,10 @@ final class KositValidator implements ValidatorInterface {
      * Überführt einen VARL-Report (KoSIT) in ein ValidationResult.
      */
     private function parseReport(string $reportXml): ValidationResult {
-        $previous = libxml_use_internal_errors(true);
         try {
-            $dom = new DOMDocument;
-            if (!$dom->loadXML($reportXml, LIBXML_NONET)) {
-                self::logErrorAndThrow(RuntimeException::class, 'KoSIT-Report konnte nicht geparst werden.');
-            }
-        } finally {
-            libxml_clear_errors();
-            libxml_use_internal_errors($previous);
+            $dom = XmlLoader::load($reportXml);
+        } catch (MalformedXmlException) {
+            self::logErrorAndThrow(RuntimeException::class, 'KoSIT-Report konnte nicht geparst werden.');
         }
 
         $xpath = new DOMXPath($dom);

@@ -21,9 +21,9 @@ use DOMNode;
 use DOMXPath;
 use ERechnungToolkit\Entities\{AllowanceCharge, Document, InvoiceLine, MonetaryTotal, Party, PaymentTerms, Period, PostalAddress, SupportingDocument, TaxSubtotal, TaxTotal};
 use ERechnungToolkit\Enums\{AllowanceChargeReasonCode, ERechnungProfile, InvoiceType, PaymentMeansCode, TaxCategory, UnitCode};
-use ERechnungToolkit\Exceptions\{MalformedXmlException, UnsupportedFormatException};
+use ERechnungToolkit\Exceptions\UnsupportedFormatException;
 use ERechnungToolkit\Helper\{DecimalText, LineAmountCalculator};
-use ERechnungToolkit\Traits\CodeReadingTrait;
+use ERechnungToolkit\Traits\{CodeReadingTrait, ForeignXmlTrait};
 use ERRORToolkit\Traits\ErrorLog;
 use Exception;
 use InvalidArgumentException;
@@ -40,6 +40,7 @@ use RuntimeException;
 final class ERechnungParser {
     use CodeReadingTrait;
     use ErrorLog;
+    use ForeignXmlTrait;
 
     private const UBL_NS = 'urn:oasis:names:specification:ubl:schema:xsd:Invoice-2';
     private const UBL_CN_NS = 'urn:oasis:names:specification:ubl:schema:xsd:CreditNote-2';
@@ -124,25 +125,7 @@ final class ERechnungParser {
     public function parse(string $xml): Document {
         $this->notices = [];
         $this->embeddedAttachments = 0;
-        $this->dom = new DOMDocument;
-
-        // Suppress warnings and handle errors properly
-        $internalErrors = libxml_use_internal_errors(true);
-        $loaded = $this->dom->loadXML($xml, LIBXML_NONET);
-
-        if (!$loaded) {
-            $errors = libxml_get_errors();
-            libxml_clear_errors();
-            libxml_use_internal_errors($internalErrors);
-
-            // Kein XML ist für Eingangskanäle Alltag (PDF oder Text unter XML-Namen) — der Aufrufer entscheidet über den Schweregrad.
-
-            $this->logInfo('Input is not well-formed XML', ['error' => isset($errors[0]) ? trim($errors[0]->message) : null]);
-
-            throw MalformedXmlException::fromLibxml($errors);
-        }
-
-        libxml_use_internal_errors($internalErrors);
+        $this->dom = $this->loadForeignXml($xml);
 
         $this->detectFormat();
         $this->setupXPath();

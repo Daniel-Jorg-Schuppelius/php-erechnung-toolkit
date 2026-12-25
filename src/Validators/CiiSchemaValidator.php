@@ -12,7 +12,8 @@ declare(strict_types=1);
 
 namespace ERechnungToolkit\Validators;
 
-use DOMDocument;
+use ERechnungToolkit\Exceptions\MalformedXmlException;
+use ERechnungToolkit\Helper\XmlLoader;
 
 /**
  * UN/CEFACT-CII-D16B-Schema-Validierung (XSD) in reinem PHP über libxml.
@@ -64,9 +65,12 @@ final class CiiSchemaValidator {
     public function validate(string $xml): array {
         $previous = libxml_use_internal_errors(true);
         try {
-            $dom = new DOMDocument;
-            if (!$dom->loadXML($xml, LIBXML_NONET)) {
-                return $this->collectErrors('XML konnte nicht geladen werden.');
+            try {
+                $dom = XmlLoader::load($xml);
+            } catch (MalformedXmlException $e) {
+                return $this->collectErrors($e->getCode() === MalformedXmlException::DOCUMENT_TYPE
+                    ? 'XML mit Dokumenttypdeklaration (DOCTYPE) wird nicht geprüft.'
+                    : 'XML konnte nicht geladen werden.');
             }
 
             $root = $dom->documentElement?->localName;

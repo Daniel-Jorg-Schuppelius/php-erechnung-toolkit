@@ -39,4 +39,23 @@ final class XmlLoadFlagsTest extends TestCase {
 
         $this->assertSame([], $violations, "loadXML() ohne LIBXML_NONET:\n" . implode("\n", $violations));
     }
+
+    /** Die DOCTYPE-Sperre sitzt im XmlLoader; wer daran vorbei lädt, hat sie nicht. */
+    public function test_only_the_xml_loader_loads_xml(): void {
+        $root = dirname(__DIR__, 2) . '/src';
+        $calls = [];
+
+        foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, RecursiveDirectoryIterator::SKIP_DOTS)) as $file) {
+            if ($file->getExtension() !== 'php') {
+                continue;
+            }
+            foreach (file($file->getPathname()) ?: [] as $line) {
+                if (preg_match('/->loadXML\(|simplexml_load_|::safeLoad|new XMLReader|new \\\\?SimpleXMLElement/', $line) === 1) {
+                    $calls[] = substr($file->getPathname(), strlen($root) + 1);
+                }
+            }
+        }
+
+        $this->assertSame(['Helper/XmlLoader.php'], array_values(array_unique($calls)));
+    }
 }

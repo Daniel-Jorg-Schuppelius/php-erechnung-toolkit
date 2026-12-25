@@ -16,12 +16,21 @@ use LibXMLError;
 use RuntimeException;
 
 /**
- * Eingabe, die libxml nicht als XML lädt (Binärdaten, Text, abgeschnittene Datei).
+ * Eingabe, die libxml nicht als XML lädt (Binärdaten, Text, abgeschnittene Datei)
+ * oder die eine Dokumenttypdeklaration trägt ({@see DOCUMENT_TYPE}).
  *
  * Eingangskanäle bekommen auch PDFs oder Text unter XML-Dateinamen — der Parser
  * protokolliert keinen Fehler, der Aufrufer entscheidet über den Schweregrad.
  */
 final class MalformedXmlException extends RuntimeException {
+    /** Ausnahmecode: wohlgeformt, aber mit DOCTYPE. */
+    public const DOCUMENT_TYPE = 1;
+
+    /** Kein E-Rechnungs-Format erlaubt eine DOCTYPE; mit ihr ließen sich Entitäten einschleusen. */
+    public static function documentType(): self {
+        return new self('XML with a document type declaration (DOCTYPE) is not processed.', self::DOCUMENT_TYPE);
+    }
+
     /** @param array<int, LibXMLError> $errors Ergebnis von libxml_get_errors() */
     public static function fromLibxml(array $errors): self {
         $message = 'Failed to parse XML';
