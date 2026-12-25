@@ -409,9 +409,9 @@ final class Document extends DocumentAbstract {
         $zero = Money::zero($this->currency);
         $taxGroups = [];
         foreach ($this->lines as $line) {
-            $category = $line->getTaxCategory();
-            $percent = $category->hasRate() ? $line->getTaxPercent() : 0.0;
-            $key = $category->value . '_' . $percent;
+            $category = $line->getTaxCategoryCode();
+            $percent = TaxCategory::codeHasRate($category) ? $line->getTaxPercent() : 0.0;
+            $key = $category . '_' . $percent;
             if (!isset($taxGroups[$key])) {
                 $taxGroups[$key] = [
                     'category' => $category,
@@ -424,15 +424,15 @@ final class Document extends DocumentAbstract {
 
         // Add document level allowances/charges to tax groups
         foreach ($this->allowanceCharges as $ac) {
-            $category = $ac->getTaxCategory();
+            $category = $ac->getTaxCategoryCode();
             if ($category === null) {
                 continue;
             }
-            $percent = $category->hasRate() ? $ac->getTaxPercent() : 0.0;
+            $percent = TaxCategory::codeHasRate($category) ? $ac->getTaxPercent() : 0.0;
             if ($percent === null) {
                 continue;
             }
-            $key = $category->value . '_' . $percent;
+            $key = $category . '_' . $percent;
             if (!isset($taxGroups[$key])) {
                 $taxGroups[$key] = [
                     'category' => $category,
@@ -448,7 +448,8 @@ final class Document extends DocumentAbstract {
         $subtotals = [];
         foreach ($taxGroups as $group) {
             $taxableAmount = $group['amount'];
-            $exemption = $this->exemptionFor($group['category']);
+            $known = TaxCategory::tryFrom($group['category']);
+            $exemption = $known !== null ? $this->exemptionFor($known) : ['reason' => null, 'code' => null];
 
             $subtotals[] = new TaxSubtotal(
                 $taxableAmount,

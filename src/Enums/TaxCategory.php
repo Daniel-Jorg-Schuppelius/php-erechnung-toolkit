@@ -47,6 +47,9 @@ enum TaxCategory: string {
     /** Tax for production, services and importation (IPSI) */
     case IPSI = 'M';
 
+    /** Split payment, Italy: the buyer pays the VAT to the state (Scissione dei pagamenti) */
+    case SPLIT_PAYMENT = 'B';
+
     /**
      * Returns the German label.
      */
@@ -61,6 +64,7 @@ enum TaxCategory: string {
             self::OUT_OF_SCOPE => 'Nicht steuerbar',
             self::IGIC => 'IGIC (Kanarische Inseln)',
             self::IPSI => 'IPSI',
+            self::SPLIT_PAYMENT => 'Split Payment (Italien)',
         };
     }
 
@@ -74,6 +78,7 @@ enum TaxCategory: string {
             self::INTRA_COMMUNITY, self::EXPORT, self::OUT_OF_SCOPE => 0.0,
             self::IGIC => 7.0,
             self::IPSI => 10.0,
+            self::SPLIT_PAYMENT => 22.0,
         };
     }
 
@@ -82,7 +87,7 @@ enum TaxCategory: string {
      */
     public function isTaxable(): bool {
         return match ($this) {
-            self::STANDARD, self::IGIC, self::IPSI => true,
+            self::STANDARD, self::IGIC, self::IPSI, self::SPLIT_PAYMENT => true,
             default => false,
         };
     }
@@ -106,6 +111,18 @@ enum TaxCategory: string {
             self::EXEMPT, self::REVERSE_CHARGE, self::INTRA_COMMUNITY, self::EXPORT, self::OUT_OF_SCOPE => true,
             default => false,
         };
+    }
+
+    /** Code einer Kategorie, auch wenn sie keinen eigenen Fall hat; leer gilt als nicht angegeben. */
+    public static function codeOf(self|string|null $category): ?string {
+        $code = $category instanceof self ? $category->value : trim((string) $category);
+
+        return $code !== '' ? $code : null;
+    }
+
+    /** Wie {@see hasRate()} für einen Code; ein unbekannter behält seinen Satz. */
+    public static function codeHasRate(string $code): bool {
+        return self::tryFrom($code)?->hasRate() ?? true;
     }
 
     /**

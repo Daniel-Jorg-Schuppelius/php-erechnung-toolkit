@@ -14,6 +14,7 @@ namespace ERechnungToolkit\Entities;
 
 use CommonToolkit\ValueObjects\Money;
 use DateTimeImmutable;
+use ERechnungToolkit\Helper\DecimalText;
 
 /**
  * Payment Terms for E-Rechnung (EN 16931).
@@ -139,7 +140,7 @@ final class PaymentTerms {
             note: sprintf(
                 '%d Tage %s%% Skonto, %d Tage netto.',
                 $skontoDays,
-                number_format($skontoPercent, 1, ',', ''),
+                DecimalText::german($skontoPercent, 1),
                 $netDays
             ),
             netPaymentDays: $netDays,

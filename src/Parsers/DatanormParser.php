@@ -86,10 +86,13 @@ final class DatanormParser {
         }
 
         $version = $this->detectVersion($lines[0]);
-        $catalog = $version === DatanormVersion::V4
-            ? $this->parseHeaderV4($lines[0])
-            : $this->parseHeaderV5($this->fields($lines[0]));
+        [$catalog, $currencyCode] = $version === DatanormVersion::V4
+            ? [$this->parseHeaderV4($lines[0]), trim($this->rawField($lines[0], 126, 128))]
+            : [$this->parseHeaderV5($this->fields($lines[0])), $this->field($this->fields($lines[0]), 4) ?? ''];
         $this->catalog = $catalog;
+        if ($currencyCode !== '' && strtoupper($currencyCode) !== $catalog->getCurrency()->value) {
+            $catalog->addWarning('line 1: unknown currency code, prices are read as EUR.');
+        }
 
         $lineCount = count($lines);
         foreach ($lines as $index => $line) {
@@ -170,7 +173,7 @@ final class DatanormParser {
             version: DatanormVersion::V4,
             dataMark: null,
             creationDate: $date,
-            currency: CurrencyCode::tryFrom($currencyRaw) ?? CurrencyCode::Euro,
+            currency: CurrencyCode::tryFrom(strtoupper($currencyRaw)) ?? CurrencyCode::Euro,
             infoText: trim($info) !== '' ? trim($info) : null
         );
     }
@@ -191,7 +194,7 @@ final class DatanormParser {
             version: DatanormVersion::V5,
             dataMark: DatanormDataMark::tryFrom($this->field($fields, 2) ?? ''),
             creationDate: $this->dateFromYmd($this->field($fields, 3) ?? ''),
-            currency: CurrencyCode::tryFrom($this->field($fields, 4) ?? '') ?? CurrencyCode::Euro,
+            currency: CurrencyCode::tryFrom(strtoupper($this->field($fields, 4) ?? '')) ?? CurrencyCode::Euro,
             description: $this->field($fields, 5),
             copyright: $this->field($fields, 6),
             creatorShortName: $this->field($fields, 7),

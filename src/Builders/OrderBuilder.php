@@ -256,7 +256,7 @@ final class OrderBuilder {
         string $itemName,
         float $quantity,
         Money|string|float $unitPrice,
-        ?UnitCode $unitCode = null,
+        UnitCode|string|null $unitCode = null,
         ?string $sellersItemId = null,
         ?float $taxPercent = null,
         ?TaxCategory $taxCategory = null,
@@ -268,7 +268,7 @@ final class OrderBuilder {
         $this->lines[] = new OrderLine(
             id: (string) $this->lineCounter,
             quantity: $quantity,
-            unitCode: $unitCode ?? UnitCode::PIECE,
+            unitCode: UnitCode::requireCode($unitCode ?? UnitCode::PIECE),
             netAmount: LineAmountCalculator::netAmount($price, $quantity, $baseQuantity),
             itemName: $itemName,
             unitPrice: $price,

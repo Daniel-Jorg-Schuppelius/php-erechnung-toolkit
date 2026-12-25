@@ -96,7 +96,7 @@ final class OpenTransDispatchNotificationGenerator implements OpenTransNamespace
         $item->appendChild($productId);
 
         $this->otText($item, 'QUANTITY', $this->number($line->getDeliveredQuantity()));
-        $item->appendChild($this->dom->createElementNS(self::BMECAT_NS, 'bmecat:ORDER_UNIT', $line->getUnitCode()->value));
+        $this->bmecatText($item, 'ORDER_UNIT', $line->getUnitCodeValue());
 
         if ($orderId !== null) {
             $reference = $this->ot('ORDER_REFERENCE');

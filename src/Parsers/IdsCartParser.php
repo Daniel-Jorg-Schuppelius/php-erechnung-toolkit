@@ -61,9 +61,12 @@ final class IdsCartParser {
         $this->xpath = new DOMXPath($dom);
         $root = $dom->documentElement;
 
-        $currency = CurrencyCode::tryFrom(strtoupper((string) $this->text($root, 'Order/OrderInfo/Cur'))) ?? CurrencyCode::Euro;
+        $currencyCode = strtoupper((string) $this->text($root, 'Order/OrderInfo/Cur'));
+        $currency = CurrencyCode::tryFrom($currencyCode) ?? CurrencyCode::Euro;
         $items = [];
-        $warnings = [];
+        $warnings = $currencyCode !== '' && $currency->value !== $currencyCode
+            ? ['Unbekannte Währung im Warenkorb (Cur), Preise als EUR gelesen.']
+            : [];
         foreach ($this->nodes($root, 'Order/OrderItem') as $index => $node) {
             $item = $this->item($node, $currency);
             if ($item === null) {

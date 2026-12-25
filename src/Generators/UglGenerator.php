@@ -14,7 +14,7 @@ namespace ERechnungToolkit\Generators;
 
 use CommonToolkit\ValueObjects\{Decimal, Money};
 use ERechnungToolkit\Entities\{AllowanceCharge, Order, OrderLine};
-use ERechnungToolkit\Enums\{AllowanceChargeReasonCode, UnitCode};
+use ERechnungToolkit\Enums\AllowanceChargeReasonCode;
 use ERechnungToolkit\Helper\DecimalText;
 use ERRORToolkit\Traits\ErrorLog;
 
@@ -186,7 +186,7 @@ final class UglGenerator {
         $rec = $this->putNum($rec, 158, 162, 0.0, 2); // Rabatt 2
         $rec = $this->putAlpha($rec, 181, 181, ' ');  // Originalposition
         $rec = $this->putAlpha($rec, 182, 182, 'H');  // reguläre Artikel-Hauptposition
-        $rec = $this->putAlpha($rec, 184, 186, $this->unit($line->getUnitCode()));
+        $rec = $this->putAlpha($rec, 184, 186, $this->unit($line->getUnitCodeValue()));
         $rec = $this->putAlpha($rec, 187, 187, '2');  // Brutto-Einzelpreis + Netto-Positionswert gefüllt
         $rec = $this->putAlpha($rec, 188, 188, 'B');  // Bestellware
         $rec = $this->putNum($rec, 189, 193, $line->getTaxPercent() ?? 0.0, 2);
@@ -270,8 +270,8 @@ final class UglGenerator {
         return $this->putAlpha($this->blank(), 1, 3, 'END');
     }
 
-    private function unit(UnitCode $unit): string {
-        return self::UNIT_MAP[$unit->value] ?? substr($unit->value, 0, 3);
+    private function unit(string $code): string {
+        return self::UNIT_MAP[$code] ?? $code;
     }
 
     private function blank(): string {

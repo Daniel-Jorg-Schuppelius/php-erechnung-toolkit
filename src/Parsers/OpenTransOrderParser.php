@@ -17,7 +17,6 @@ use CommonToolkit\ValueObjects\Money;
 use DateTimeImmutable;
 use DOMElement;
 use ERechnungToolkit\Entities\{Order, OrderLine};
-use ERechnungToolkit\Enums\UnitCode;
 use ERechnungToolkit\Helper\{DecimalText, LineAmountCalculator};
 use ERechnungToolkit\Traits\OpenTransReaderTrait;
 use ERRORToolkit\Traits\ErrorLog;
@@ -55,7 +54,7 @@ final class OpenTransOrderParser {
 
         $id = $this->getValue("{$info}/ot:ORDER_ID") ?? '';
         $issueDate = $this->getDate("{$info}/ot:ORDER_DATE") ?? new DateTimeImmutable('now');
-        $currency = CurrencyCode::tryFrom($this->getValue("{$info}/ot:CURRENCY") ?? 'EUR') ?? CurrencyCode::Euro;
+        $currency = $this->readCurrency($this->getValue("{$info}/ot:CURRENCY"), 'CURRENCY');
 
         $buyer = $this->readParty("{$info}/ot:PARTIES", 'buyer');
         $seller = $this->readParty("{$info}/ot:PARTIES", 'supplier');
@@ -81,8 +80,8 @@ final class OpenTransOrderParser {
 
     private function parseLine(DOMElement $node, CurrencyCode $currency): OrderLine {
         $id = $this->getNodeValue($node, 'ot:LINE_ITEM_ID') ?? '';
-        $quantity = (float) ($this->getNodeValue($node, 'ot:QUANTITY') ?? '0');
-        $unitCode = UnitCode::tryFrom($this->getNodeValue($node, 'bmecat:ORDER_UNIT') ?? '') ?? UnitCode::PIECE;
+        $quantity = $this->readQuantity($this->getNodeValue($node, 'ot:QUANTITY'), $id);
+        $unitCode = $this->readUnitCode($this->getNodeValue($node, 'bmecat:ORDER_UNIT'), $id);
         $unitPrice = LineAmountCalculator::unitPriceOrNull($this->getNodeValue($node, 'ot:PRODUCT_PRICE_FIX/bmecat:PRICE_AMOUNT'), $currency)
             ?? Money::zero($currency);
         $baseQuantity = DecimalText::parseBaseQuantity($this->getNodeValue($node, 'ot:PRODUCT_PRICE_FIX/bmecat:PRICE_QUANTITY'));

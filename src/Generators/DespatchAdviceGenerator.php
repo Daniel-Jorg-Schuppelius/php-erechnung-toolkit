@@ -15,6 +15,7 @@ namespace ERechnungToolkit\Generators;
 use DOMDocument;
 use DOMElement;
 use ERechnungToolkit\Entities\{DespatchAdvice, DespatchLine, PostalAddress};
+use ERechnungToolkit\Enums\UnitCode;
 use ERRORToolkit\Traits\ErrorLog;
 use RuntimeException;
 
@@ -132,11 +133,11 @@ final class DespatchAdviceGenerator {
         }
 
         $qty = $this->ubl->element($dom, $despatchLine, 'cbc:DeliveredQuantity', $this->ubl->amount($line->getDeliveredQuantity()));
-        $qty->setAttribute('unitCode', $line->getUnitCode()->value);
+        $qty->setAttribute('unitCode', UnitCode::toRec20($line->getUnitCodeValue()));
 
         if ($line->getBackorderQuantity() !== null) {
             $backorder = $this->ubl->element($dom, $despatchLine, 'cbc:BackorderQuantity', $this->ubl->amount($line->getBackorderQuantity()));
-            $backorder->setAttribute('unitCode', $line->getUnitCode()->value);
+            $backorder->setAttribute('unitCode', UnitCode::toRec20($line->getUnitCodeValue()));
             if ($line->getBackorderReason() !== null) {
                 $this->ubl->element($dom, $despatchLine, 'cbc:BackorderReason', $line->getBackorderReason());
             }

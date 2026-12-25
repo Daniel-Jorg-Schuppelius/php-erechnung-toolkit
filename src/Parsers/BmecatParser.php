@@ -249,9 +249,13 @@ final class BmecatParser {
      * PRICE_CURRENCY, sonst aus dem Katalog-Kopf, sonst EUR.
      */
     private function parsePrice(BmecatCatalog $catalog, DOMElement $priceNode): BmecatPrice {
-        $currency = CurrencyCode::tryFrom($this->text($priceNode, './/*[local-name()="PRICE_CURRENCY"]'))
+        $currencyText = strtoupper($this->text($priceNode, './/*[local-name()="PRICE_CURRENCY"]'));
+        $currency = CurrencyCode::tryFrom($currencyText)
             ?? $catalog->getCurrency()
             ?? CurrencyCode::Euro;
+        if ($currencyText !== '' && $currency->value !== $currencyText) {
+            $catalog->addWarning(sprintf('line %d: unknown PRICE_CURRENCY, price is read as %s.', $priceNode->getLineNo(), $currency->value));
+        }
 
         $priceType = trim($priceNode->getAttribute('price_type'));
 

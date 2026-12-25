@@ -32,7 +32,7 @@ final class OpenTransOrderResponseParser {
     public function parse(string $xml): OrderResponse {
         $this->loadOpenTrans($xml, 'ORDERRESPONSE');
         $info = '/ot:ORDERRESPONSE/ot:ORDERRESPONSE_HEADER/ot:ORDERRESPONSE_INFO';
-        $currency = CurrencyCode::tryFrom($this->getValue("{$info}/ot:CURRENCY") ?? 'EUR') ?? CurrencyCode::Euro;
+        $currency = $this->readCurrency($this->getValue("{$info}/ot:CURRENCY"), 'CURRENCY');
         $headerDelivery = $this->getDate("{$info}/ot:DELIVERY_DATE/ot:DELIVERY_START_DATE");
 
         $response = new OrderResponse(
@@ -60,10 +60,12 @@ final class OpenTransOrderResponseParser {
     }
 
     private function line(DOMElement $node, CurrencyCode $currency, ?DateTimeImmutable $headerDelivery): OrderResponseLine {
+        $id = $this->getNodeValue($node, 'ot:LINE_ITEM_ID') ?? '';
+
         return new OrderResponseLine(
-            lineId: $this->getNodeValue($node, 'ot:LINE_ITEM_ID') ?? '',
-            quantity: (float) ($this->getNodeValue($node, 'ot:QUANTITY') ?? '0'),
-            unitCode: $this->getNodeValue($node, 'bmecat:ORDER_UNIT') ?? '',
+            lineId: $id,
+            quantity: $this->readQuantity($this->getNodeValue($node, 'ot:QUANTITY'), $id),
+            unitCode: $this->readUnitCode($this->getNodeValue($node, 'bmecat:ORDER_UNIT'), $id),
             itemName: $this->getNodeValue($node, 'ot:PRODUCT_ID/bmecat:DESCRIPTION_SHORT') ?? '',
             unitPrice: LineAmountCalculator::unitPriceOrNull($this->getNodeValue($node, 'ot:PRODUCT_PRICE_FIX/bmecat:PRICE_AMOUNT'), $currency),
             sellersItemId: $this->getNodeValue($node, 'ot:PRODUCT_ID/bmecat:SUPPLIER_PID'),

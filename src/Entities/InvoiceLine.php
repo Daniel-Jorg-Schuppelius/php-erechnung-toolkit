@@ -16,6 +16,7 @@ use CommonToolkit\Enums\CurrencyCode;
 use CommonToolkit\ValueObjects\Money;
 use ERechnungToolkit\Enums\{TaxCategory, UnitCode};
 use ERechnungToolkit\Helper\LineAmountCalculator;
+use ERechnungToolkit\Traits\HasUnitCodeTrait;
 
 /**
  * Invoice Line for E-Rechnung (EN 16931).
@@ -25,10 +26,12 @@ use ERechnungToolkit\Helper\LineAmountCalculator;
  * Stellenzahl, der Nettobetrag (BT-131) die der Währung.
  */
 final class InvoiceLine {
+    use HasUnitCodeTrait;
+
     /** @var AllowanceCharge[] */
     private array $allowanceCharges = [];
 
-    private UnitCode $unitCode;
+    private string $taxCategoryCode;
 
     public function __construct(
         private string $id,
@@ -37,7 +40,7 @@ final class InvoiceLine {
         private Money $netAmount,
         private string $itemName,
         private Money $unitPrice,
-        private TaxCategory $taxCategory,
+        TaxCategory|string $taxCategory,
         private float $taxPercent,
         private ?string $itemDescription = null,
         private ?string $sellersItemId = null,
@@ -51,9 +54,8 @@ final class InvoiceLine {
         private ?string $objectIdentifier = null,
         private ?string $objectIdentifierScheme = null
     ) {
-        $this->unitCode = is_string($unitCode)
-            ? (UnitCode::tryFrom($unitCode) ?? UnitCode::PIECE)
-            : $unitCode;
+        $this->assignUnitCode($unitCode);
+        $this->taxCategoryCode = TaxCategory::codeOf($taxCategory) ?? TaxCategory::STANDARD->value;
         $this->netAmount = LineAmountCalculator::amount($netAmount);
     }
 
@@ -63,10 +65,6 @@ final class InvoiceLine {
 
     public function getQuantity(): float {
         return $this->quantity;
-    }
-
-    public function getUnitCode(): UnitCode {
-        return $this->unitCode;
     }
 
     public function getNetAmount(): Money {
@@ -86,8 +84,14 @@ final class InvoiceLine {
         return $this->unitPrice;
     }
 
+    /** Steuerkategorie (BT-151) als Enum; ein Code ohne eigenen Fall zählt hier als S, siehe {@see getTaxCategoryCode()}. */
     public function getTaxCategory(): TaxCategory {
-        return $this->taxCategory;
+        return TaxCategory::tryFrom($this->taxCategoryCode) ?? TaxCategory::STANDARD;
+    }
+
+    /** Code der Steuerkategorie (BT-151), wie er gelesen oder angegeben wurde. */
+    public function getTaxCategoryCode(): string {
+        return $this->taxCategoryCode;
     }
 
     public function getTaxPercent(): float {
@@ -206,7 +210,7 @@ final class InvoiceLine {
         float $quantity,
         Money $unitPrice,
         float $taxPercent = 19.0,
-        UnitCode $unitCode = UnitCode::PIECE,
+        UnitCode|string $unitCode = UnitCode::PIECE,
         TaxCategory $taxCategory = TaxCategory::STANDARD,
         ?float $baseQuantity = null
     ): self {

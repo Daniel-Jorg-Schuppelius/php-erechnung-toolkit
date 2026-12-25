@@ -127,6 +127,26 @@ $builder
 has those of the currency. The UGL price field holds two decimals only, finer
 prices are written with the price unit (per 10, 100 or 1000).
 
+## Quantities, Units and Unknown Codes
+
+Quantities, base quantities and rates are written with their own decimals
+(`0.125`, at least two). A unit is carried as its code: `UnitCode` names the
+common ones, every other code of UN/ECE Rec 20/21 passes through unchanged.
+
+```php
+$builder->addLine('Leistungspreis', 0.125, 1000, 19.0, 'KWT');
+
+$line->getUnitCodeValue();   // 'KWT' - the code as read or given
+$line->getUnitCode();        // UnitCode::PIECE - no case of its own
+$line->getUnitLabel();       // 'KWT', or 'Kilowattstunde' for 'KWH'
+$line->getTaxCategoryCode(); // likewise next to getTaxCategory()
+```
+
+The readers never replace an unknown code silently: units and VAT categories are
+kept and listed in `getNotices()`, an unknown document currency is refused with
+`UnsupportedCodeException` (a `RuntimeException`), because every amount depends
+on it.
+
 ## Supported Profiles
 
 | Profile | Description |

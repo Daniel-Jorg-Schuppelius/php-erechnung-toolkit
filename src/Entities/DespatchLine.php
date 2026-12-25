@@ -13,6 +13,7 @@ declare(strict_types=1);
 namespace ERechnungToolkit\Entities;
 
 use ERechnungToolkit\Enums\UnitCode;
+use ERechnungToolkit\Traits\HasUnitCodeTrait;
 
 /**
  * Despatch line for a UBL Despatch Advice (Peppol BIS Despatch Advice).
@@ -22,7 +23,7 @@ use ERechnungToolkit\Enums\UnitCode;
  * back to the originating order (cac:OrderLineReference/cbc:LineID).
  */
 final class DespatchLine {
-    private UnitCode $unitCode;
+    use HasUnitCodeTrait;
 
     public function __construct(
         private string $id,
@@ -39,9 +40,7 @@ final class DespatchLine {
         private ?string $backorderReason = null,
         private ?string $note = null
     ) {
-        $this->unitCode = is_string($unitCode)
-            ? (UnitCode::tryFrom($unitCode) ?? UnitCode::PIECE)
-            : $unitCode;
+        $this->assignUnitCode($unitCode);
     }
 
     public function getId(): string {
@@ -50,10 +49,6 @@ final class DespatchLine {
 
     public function getDeliveredQuantity(): float {
         return $this->deliveredQuantity;
-    }
-
-    public function getUnitCode(): UnitCode {
-        return $this->unitCode;
     }
 
     public function getItemName(): string {
@@ -103,7 +98,7 @@ final class DespatchLine {
         string $id,
         string $itemName,
         float $deliveredQuantity,
-        UnitCode $unitCode = UnitCode::PIECE,
+        UnitCode|string $unitCode = UnitCode::PIECE,
         ?string $orderLineId = null,
         ?string $sellersItemId = null
     ): self {

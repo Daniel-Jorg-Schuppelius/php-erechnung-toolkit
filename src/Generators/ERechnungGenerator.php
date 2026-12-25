@@ -17,8 +17,8 @@ use DateTimeImmutable;
 use DOMDocument;
 use DOMElement;
 use ERechnungToolkit\Entities\{AllowanceCharge, Document, InvoiceLine, Party, Period, PostalAddress};
-use ERechnungToolkit\Enums\ERechnungProfile;
-use ERechnungToolkit\Helper\SupportingDocumentXml;
+use ERechnungToolkit\Enums\{ERechnungProfile, TaxCategory, UnitCode};
+use ERechnungToolkit\Helper\{DecimalText, SupportingDocumentXml};
 use ERRORToolkit\Traits\ErrorLog;
 use RuntimeException;
 
@@ -273,7 +273,7 @@ final class ERechnungGenerator {
                 $subTaxAmount->setAttribute('currencyID', $document->getCurrency()->value);
 
                 $taxCategory = $dom->createElementNS(self::CAC_NS, 'cac:TaxCategory');
-                $this->addUblElement($dom, $taxCategory, 'cbc:ID', $subtotal->getCategory()->value);
+                $this->addUblElement($dom, $taxCategory, 'cbc:ID', $subtotal->getCategoryCode());
                 // BT-119 auch bei „nicht steuerbar“: EN 16931 erlaubt das Weglassen (BR-48), XRechnung verlangt ihn (BR-DE-14).
                 $this->addUblElement($dom, $taxCategory, 'cbc:Percent', $this->formatAmount($subtotal->getPercent()));
 
@@ -553,7 +553,7 @@ final class ERechnungGenerator {
                     $this->addCiiElement($dom, $tax, 'ram:ExemptionReason', $subtotal->getExemptionReason());
                 }
                 $this->addCiiElement($dom, $tax, 'ram:BasisAmount', $this->formatAmount($subtotal->getTaxableAmount()));
-                $this->addCiiElement($dom, $tax, 'ram:CategoryCode', $subtotal->getCategory()->value);
+                $this->addCiiElement($dom, $tax, 'ram:CategoryCode', $subtotal->getCategoryCode());
                 if ($subtotal->getExemptionReasonCode() !== null) {
                     $this->addCiiElement($dom, $tax, 'ram:ExemptionReasonCode', $subtotal->getExemptionReasonCode());
                 }
@@ -883,7 +883,7 @@ final class ERechnungGenerator {
 
         $qtyTag = str_contains($lineTag, 'CreditNote') ? 'cbc:CreditedQuantity' : 'cbc:InvoicedQuantity';
         $qty = $this->addUblElement($dom, $lineElem, $qtyTag, $this->formatAmount($line->getQuantity()));
-        $qty->setAttribute('unitCode', $line->getUnitCode()->value);
+        $qty->setAttribute('unitCode', UnitCode::toRec20($line->getUnitCodeValue()));
 
         $lineExtAmount = $this->addUblElement(
             $dom,
@@ -950,8 +950,8 @@ final class ERechnungGenerator {
 
         // ClassifiedTaxCategory
         $taxCategory = $dom->createElementNS(self::CAC_NS, 'cac:ClassifiedTaxCategory');
-        $this->addUblElement($dom, $taxCategory, 'cbc:ID', $line->getTaxCategory()->value);
-        if ($line->getTaxCategory()->hasRate()) {
+        $this->addUblElement($dom, $taxCategory, 'cbc:ID', $line->getTaxCategoryCode());
+        if (TaxCategory::codeHasRate($line->getTaxCategoryCode())) {
             $this->addUblElement($dom, $taxCategory, 'cbc:Percent', $this->formatAmount($line->getTaxPercent()));
         }
         $taxScheme = $dom->createElementNS(self::CAC_NS, 'cac:TaxScheme');
@@ -967,7 +967,7 @@ final class ERechnungGenerator {
         $priceAmount->setAttribute('currencyID', $currency);
         if ($line->getBaseQuantity() !== null && $line->getBaseQuantity() !== 1.0) {
             $baseQty = $this->addUblElement($dom, $price, 'cbc:BaseQuantity', $this->formatAmount($line->getBaseQuantity()));
-            $baseQty->setAttribute('unitCode', $line->getUnitCode()->value);
+            $baseQty->setAttribute('unitCode', UnitCode::toRec20($line->getUnitCodeValue()));
         }
         $lineElem->appendChild($price);
 
@@ -1014,7 +1014,7 @@ final class ERechnungGenerator {
         $chargeAmount = $this->addCiiElement($dom, $netPrice, 'ram:ChargeAmount', $this->formatAmount($line->getUnitPrice()));
         if ($line->getBaseQuantity() !== null && $line->getBaseQuantity() !== 1.0) {
             $basisQty = $dom->createElementNS(self::RAM_NS, 'ram:BasisQuantity');
-            $basisQty->setAttribute('unitCode', $line->getUnitCode()->value);
+            $basisQty->setAttribute('unitCode', UnitCode::toRec20($line->getUnitCodeValue()));
             $basisQty->textContent = $this->formatAmount($line->getBaseQuantity());
             $netPrice->appendChild($basisQty);
         }
@@ -1024,7 +1024,7 @@ final class ERechnungGenerator {
         // SpecifiedLineTradeDelivery
         $delivery = $dom->createElementNS(self::RAM_NS, 'ram:SpecifiedLineTradeDelivery');
         $billedQty = $dom->createElementNS(self::RAM_NS, 'ram:BilledQuantity');
-        $billedQty->setAttribute('unitCode', $line->getUnitCode()->value);
+        $billedQty->setAttribute('unitCode', UnitCode::toRec20($line->getUnitCodeValue()));
         $billedQty->textContent = $this->formatAmount($line->getQuantity());
         $delivery->appendChild($billedQty);
         $lineItem->appendChild($delivery);
@@ -1035,8 +1035,8 @@ final class ERechnungGenerator {
         // ApplicableTradeTax
         $tax = $dom->createElementNS(self::RAM_NS, 'ram:ApplicableTradeTax');
         $this->addCiiElement($dom, $tax, 'ram:TypeCode', 'VAT');
-        $this->addCiiElement($dom, $tax, 'ram:CategoryCode', $line->getTaxCategory()->value);
-        if ($line->getTaxCategory()->hasRate()) {
+        $this->addCiiElement($dom, $tax, 'ram:CategoryCode', $line->getTaxCategoryCode());
+        if (TaxCategory::codeHasRate($line->getTaxCategoryCode())) {
             $this->addCiiElement($dom, $tax, 'ram:RateApplicablePercent', $this->formatAmount($line->getTaxPercent()));
         }
         $settlement->appendChild($tax);
@@ -1093,11 +1093,11 @@ final class ERechnungGenerator {
             $this->addCiiElement($dom, $acElem, 'ram:Reason', $ac->getReason());
         }
 
-        if ($withTax && $ac->getTaxCategory() !== null) {
+        if ($withTax && $ac->getTaxCategoryCode() !== null) {
             $categoryTax = $dom->createElementNS(self::RAM_NS, 'ram:CategoryTradeTax');
             $this->addCiiElement($dom, $categoryTax, 'ram:TypeCode', 'VAT');
-            $this->addCiiElement($dom, $categoryTax, 'ram:CategoryCode', $ac->getTaxCategory()->value);
-            if ($ac->getTaxPercent() !== null && $ac->getTaxCategory()->hasRate()) {
+            $this->addCiiElement($dom, $categoryTax, 'ram:CategoryCode', $ac->getTaxCategoryCode());
+            if ($ac->getTaxPercent() !== null && TaxCategory::codeHasRate($ac->getTaxCategoryCode())) {
                 $this->addCiiElement($dom, $categoryTax, 'ram:RateApplicablePercent', $this->formatAmount($ac->getTaxPercent()));
             }
             $acElem->appendChild($categoryTax);
@@ -1163,14 +1163,14 @@ final class ERechnungGenerator {
 
     /**
      * Formatiert Werte für UBL/CII: Money liefert seinen kanonischen Betrag
-     * (exakte Währungsskala, kein float-Zwischenschritt); Mengen und Prozentsätze
-     * bleiben skalar mit zwei Nachkommastellen.
+     * (kein float-Zwischenschritt); Mengen und Prozentsätze stehen mit ihren
+     * eigenen Stellen, mindestens zwei.
      */
     private function formatAmount(Money|float|int|null $amount): string {
         if ($amount instanceof Money) {
             return $amount->getAmount();
         }
 
-        return number_format((float) ($amount ?? 0), 2, '.', '');
+        return DecimalText::format($amount ?? 0);
     }
 }

@@ -16,7 +16,8 @@ use CommonToolkit\ValueObjects\Money;
 use DOMDocument;
 use DOMElement;
 use ERechnungToolkit\Entities\{AllowanceCharge, Order, OrderLine, Party};
-use ERechnungToolkit\Enums\OrderXProfile;
+use ERechnungToolkit\Enums\{OrderXProfile, UnitCode};
+use ERechnungToolkit\Helper\DecimalText;
 use ERRORToolkit\Traits\ErrorLog;
 use RuntimeException;
 
@@ -151,7 +152,7 @@ final class OrderXGenerator {
         $this->ram($dom, $netPrice, 'ram:ChargeAmount', $this->amount($line->getUnitPrice()));
         if ($line->getBaseQuantity() !== null && $line->getBaseQuantity() !== 1.0) {
             $basisQty = $this->ram($dom, $netPrice, 'ram:BasisQuantity', $this->amount($line->getBaseQuantity()));
-            $basisQty->setAttribute('unitCode', $line->getUnitCode()->value);
+            $basisQty->setAttribute('unitCode', UnitCode::toRec20($line->getUnitCodeValue()));
         }
         $agreement->appendChild($netPrice);
         $item->appendChild($agreement);
@@ -159,15 +160,15 @@ final class OrderXGenerator {
         // SpecifiedLineTradeDelivery
         $delivery = $dom->createElementNS(self::RAM_NS, 'ram:SpecifiedLineTradeDelivery');
         $requestedQty = $this->ram($dom, $delivery, 'ram:RequestedQuantity', $this->amount($line->getQuantity()));
-        $requestedQty->setAttribute('unitCode', $line->getUnitCode()->value);
+        $requestedQty->setAttribute('unitCode', UnitCode::toRec20($line->getUnitCodeValue()));
         $item->appendChild($delivery);
 
         // SpecifiedLineTradeSettlement
         $settlement = $dom->createElementNS(self::RAM_NS, 'ram:SpecifiedLineTradeSettlement');
-        if ($line->getTaxCategory() !== null) {
+        if ($line->getTaxCategoryCode() !== null) {
             $tax = $dom->createElementNS(self::RAM_NS, 'ram:ApplicableTradeTax');
             $this->ram($dom, $tax, 'ram:TypeCode', 'VAT');
-            $this->ram($dom, $tax, 'ram:CategoryCode', $line->getTaxCategory()->value);
+            $this->ram($dom, $tax, 'ram:CategoryCode', $line->getTaxCategoryCode());
             if ($line->getTaxPercent() !== null) {
                 $this->ram($dom, $tax, 'ram:RateApplicablePercent', $this->amount($line->getTaxPercent()));
             }
@@ -353,10 +354,10 @@ final class OrderXGenerator {
             $this->ram($dom, $elem, 'ram:Reason', $ac->getReason());
         }
 
-        if ($ac->getTaxCategory() !== null) {
+        if ($ac->getTaxCategoryCode() !== null) {
             $categoryTax = $dom->createElementNS(self::RAM_NS, 'ram:CategoryTradeTax');
             $this->ram($dom, $categoryTax, 'ram:TypeCode', 'VAT');
-            $this->ram($dom, $categoryTax, 'ram:CategoryCode', $ac->getTaxCategory()->value);
+            $this->ram($dom, $categoryTax, 'ram:CategoryCode', $ac->getTaxCategoryCode());
             if ($ac->getTaxPercent() !== null) {
                 $this->ram($dom, $categoryTax, 'ram:RateApplicablePercent', $this->amount($ac->getTaxPercent()));
             }
@@ -374,13 +375,13 @@ final class OrderXGenerator {
     private function taxGroups(Order $order): array {
         $groups = [];
         foreach ($order->getLines() as $line) {
-            if ($line->getTaxCategory() === null || $line->getTaxPercent() === null) {
+            if ($line->getTaxCategoryCode() === null || $line->getTaxPercent() === null) {
                 continue;
             }
-            $key = $line->getTaxCategory()->value . '_' . $line->getTaxPercent();
+            $key = $line->getTaxCategoryCode() . '_' . $line->getTaxPercent();
             if (!isset($groups[$key])) {
                 $groups[$key] = [
-                    'category' => $line->getTaxCategory()->value,
+                    'category' => $line->getTaxCategoryCode(),
                     'percent' => $line->getTaxPercent(),
                     'basis' => Money::zero($order->getCurrency()),
                     'tax' => Money::zero($order->getCurrency()),
@@ -415,14 +416,14 @@ final class OrderXGenerator {
     }
 
     /**
-     * Money liefert seinen kanonischen Betrag (exakte Währungsskala);
-     * Prozentsätze bleiben skalar mit zwei Nachkommastellen.
+     * Money liefert seinen kanonischen Betrag; Mengen und Prozentsätze stehen
+     * mit ihren eigenen Stellen, mindestens zwei.
      */
     private function amount(Money|float|int|null $amount): string {
         if ($amount instanceof Money) {
             return $amount->getAmount();
         }
 
-        return number_format((float) ($amount ?? 0), 2, '.', '');
+        return DecimalText::format($amount ?? 0);
     }
 }

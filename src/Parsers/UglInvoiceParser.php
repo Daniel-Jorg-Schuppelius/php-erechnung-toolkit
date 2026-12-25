@@ -16,7 +16,7 @@ use CommonToolkit\Enums\CurrencyCode;
 use CommonToolkit\ValueObjects\Money;
 use DateTimeImmutable;
 use ERechnungToolkit\Entities\{OrderLine, UglInvoice};
-use ERechnungToolkit\Enums\UnitCode;
+use ERechnungToolkit\Traits\CodeReadingTrait;
 use ERRORToolkit\Traits\ErrorLog;
 use InvalidArgumentException;
 use RuntimeException;
@@ -30,6 +30,7 @@ use RuntimeException;
  * KOP records merely group Vorgänge, so all POA positions are flattened.
  */
 final class UglInvoiceParser {
+    use CodeReadingTrait;
     use ErrorLog;
 
     private const ENCODING = 'ISO-8859-1';
@@ -53,6 +54,7 @@ final class UglInvoiceParser {
      * Parses a UGL invoice from a string.
      */
     public function parse(string $content): UglInvoice {
+        $this->notices = [];
         $records = preg_split('/\r\n|\r|\n/', $content) ?: [];
 
         $rgd = null;
@@ -99,7 +101,7 @@ final class UglInvoiceParser {
     private function buildInvoice(string $rgd, array $lineRecords): UglInvoice {
         $type = $this->alpha($rgd, 14, 15);
         // Die Belegwährung steht im RGD-Kopf und gilt auch für alle Positionen.
-        $currency = CurrencyCode::tryFrom($this->alpha($rgd, 24, 26) ?: 'EUR') ?? CurrencyCode::Euro;
+        $currency = $this->readCurrency($this->alpha($rgd, 24, 26) ?: 'EUR', 'RGD');
 
         return new UglInvoice(
             number: $this->alpha($rgd, 4, 13),
@@ -115,13 +117,13 @@ final class UglInvoiceParser {
     }
 
     private function parseLine(string $record, CurrencyCode $currency): OrderLine {
-        $position = $this->num($record, 4, 13, 0);
-        $unitRaw = $this->alpha($record, 184, 186);
+        $id = (string) (int) $this->num($record, 4, 13, 0);
+        $unit = $this->alpha($record, 184, 186);
 
         return new OrderLine(
-            id: (string) (int) $position,
+            id: $id,
             quantity: $this->num($record, 39, 49, 3),
-            unitCode: UnitCode::tryFrom(self::UNIT_MAP[$unitRaw] ?? $unitRaw) ?? UnitCode::PIECE,
+            unitCode: $this->readUnitCode(self::UNIT_MAP[$unit] ?? $unit, $id),
             netAmount: $this->money($record, 142, 152, 2, $currency),
             itemName: $this->alpha($record, 50, 89),
             unitPrice: $this->money($record, 130, 140, 2, $currency),

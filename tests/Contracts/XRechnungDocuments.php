@@ -302,8 +302,8 @@ trait XRechnungDocuments {
 
     /**
      * Einzelpreise mit mehr als zwei Nachkommastellen (BT-146), eine Preisbasismenge
-     * (BT-149) und ein Positionsrabatt: der Betrag muss zu Menge x Preis passen
-     * (PEPPOL-EN16931-R120).
+     * (BT-149), eine Menge mit drei Stellen und Einheiten aus Rec 20 und 21: der
+     * Betrag muss zu Menge x Preis passen (PEPPOL-EN16931-R120).
      */
     private function finePricesXRechnung(): Document {
         return $this->publicBuyerBuilder('XR-2026-0905')
@@ -311,8 +311,9 @@ trait XRechnungDocuments {
             ->withBuyer('Öffentliche Verwaltung')
             ->withBuyerAddress('Amtsweg 1', '80333', 'München')
             ->addLine('Kraftstoff', 40, 1.659, 19.0, UnitCode::LITRE)
-            ->addLine('Arbeitspreis', 1234.567, 0.0456)
-            ->addLine('Kleinteil', 3, 0.335)
+            ->addLine('Arbeitspreis', 1234.567, 0.0456, 19.0, UnitCode::KILOWATT_HOUR)
+            ->addLine('Kleinteil', 3, 0.335, 19.0, UnitCode::PACKAGE)
+            ->addLine('Leistungspreis', 0.125, 1000, 19.0, 'KWT')
             ->addLine('Etikett', 1000, 0.004)
             ->addLine('Schraube', 250, 4.565, baseQuantity: 100.0)
             ->build();

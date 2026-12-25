@@ -503,7 +503,7 @@ final class ERechnungDocumentBuilder {
         float $quantity,
         Money|string|float $unitPrice,
         float $taxPercent = 19.0,
-        ?UnitCode $unitCode = null,
+        UnitCode|string|null $unitCode = null,
         ?TaxCategory $taxCategory = null,
         ?string $itemDescription = null,
         ?string $sellersItemId = null,
@@ -514,7 +514,7 @@ final class ERechnungDocumentBuilder {
         $line = new InvoiceLine(
             id: (string) $this->lineCounter,
             quantity: $quantity,
-            unitCode: $unitCode ?? UnitCode::PIECE,
+            unitCode: UnitCode::requireCode($unitCode ?? UnitCode::PIECE),
             netAmount: LineAmountCalculator::netAmount($price, $quantity, $baseQuantity),
             itemName: $itemName,
             unitPrice: $price,

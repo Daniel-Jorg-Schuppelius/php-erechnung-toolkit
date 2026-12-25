@@ -12,6 +12,8 @@ declare(strict_types=1);
 
 namespace ERechnungToolkit\Enums;
 
+use InvalidArgumentException;
+
 /**
  * Unit of Measure Code according to UN/ECE Recommendation 20 (EN 16931).
  *
@@ -82,6 +84,15 @@ enum UnitCode: string {
         'global' => 'LS',
         'a corpo' => 'LS',
     ];
+
+    /**
+     * Gültige Codes nach Rec 20, die wie eine deutsche Abkürzung aussehen, aber
+     * etwas anderes meinen (Zentinewton, Pascal, Stange Zigaretten).
+     */
+    private const CODES_NOT_TEXT = ['CNT', 'PAL', 'STK'];
+
+    /** Verpackungen nach Rec 21; EN 16931 verlangt sie mit vorangestelltem X (BR-CL-23). */
+    private const PACKAGING_CODES = ['PK' => 'XPK', 'BX' => 'XBX', 'PF' => 'XPF', 'CH' => 'XCH'];
 
     // Count units
     /** One/Piece (Stück) */
@@ -190,6 +201,29 @@ enum UnitCode: string {
     /** Lump sum (Pauschale) */
     case LUMP_SUM = 'LS';
 
+    /** Service unit (Leistungseinheit) */
+    case SERVICE_UNIT = 'E48';
+
+    // Energy units
+    /** Kilowatt hour (Kilowattstunde) */
+    case KILOWATT_HOUR = 'KWH';
+
+    /** Megawatt hour (Megawattstunde) */
+    case MEGAWATT_HOUR = 'MWH';
+
+    // Further units found in incoming invoices
+    /** Number of articles (Stück) */
+    case NUMBER_OF_ARTICLES = 'NAR';
+
+    /** Piece as packaging, Rec 21 (Stück) */
+    case PACKAGING_PIECE = 'XPP';
+
+    /** Linear metre (laufender Meter) */
+    case LINEAR_METRE = 'LM';
+
+    /** Percent (Prozent) */
+    case PERCENT = 'P1';
+
     /**
      * Returns the German label.
      */
@@ -228,6 +262,12 @@ enum UnitCode: string {
             self::CONTAINER => 'Container',
             self::JOB => 'Auftrag',
             self::LUMP_SUM => 'Pauschale',
+            self::SERVICE_UNIT => 'Leistungseinheit',
+            self::KILOWATT_HOUR => 'Kilowattstunde',
+            self::MEGAWATT_HOUR => 'Megawattstunde',
+            self::NUMBER_OF_ARTICLES, self::PACKAGING_PIECE => 'Stück',
+            self::LINEAR_METRE => 'Laufender Meter',
+            self::PERCENT => 'Prozent',
         };
     }
 
@@ -236,7 +276,7 @@ enum UnitCode: string {
      */
     public function abbreviation(): string {
         return match ($this) {
-            self::PIECE, self::UNIT, self::UNIT_H87 => 'Stk.',
+            self::PIECE, self::UNIT, self::UNIT_H87, self::NUMBER_OF_ARTICLES, self::PACKAGING_PIECE => 'Stk.',
             self::SET => 'Satz',
             self::PAIR => 'Paar',
             self::DOZEN => 'Dtz.',
@@ -267,14 +307,60 @@ enum UnitCode: string {
             self::CONTAINER => 'Cnt.',
             self::JOB => 'Auftrag',
             self::LUMP_SUM => 'pauschal',
+            self::SERVICE_UNIT => 'Leist.-Einh.',
+            self::KILOWATT_HOUR => 'kWh',
+            self::MEGAWATT_HOUR => 'MWh',
+            self::LINEAR_METRE => 'lfm',
+            self::PERCENT => '%',
         };
     }
 
     /**
-     * Creates from UN/ECE Rec 20 code string.
+     * Creates from UN/ECE Rec 20 code string; packaging codes also with the
+     * leading X of EN 16931 (XPK = PK).
      */
     public static function fromCode(string $code): ?self {
-        return self::tryFrom($code);
+        $packaging = array_search($code, self::PACKAGING_CODES, true);
+
+        return self::tryFrom($packaging !== false ? $packaging : $code);
+    }
+
+    /**
+     * Code zu einer Angabe, die ein Code sein soll: „kg" oder „Stk." werden zum
+     * Code, alles andere bleibt, wie es ist - auch ein Code ohne eigenen Fall.
+     */
+    public static function normalizeCode(string $code): string {
+        $code = trim($code);
+        if (self::tryFrom($code) !== null || in_array($code, self::CODES_NOT_TEXT, true)) {
+            return $code;
+        }
+
+        return self::fromText($code)->value ?? $code;
+    }
+
+    /**
+     * Wie {@see normalizeCode()} für selbst erstellte Belege: was danach nicht wie
+     * ein Code aussieht, wiese erst der Empfänger ab.
+     *
+     * @throws InvalidArgumentException
+     */
+    public static function requireCode(self|string $code): string {
+        $value = $code instanceof self ? $code->value : self::normalizeCode($code);
+        if (!self::isCodeShaped($value)) {
+            throw new InvalidArgumentException('Mengeneinheit ist kein Code nach UN/ECE Rec 20 (BR-CL-23).');
+        }
+
+        return $value;
+    }
+
+    /** Hat der Text die Form eines Codes nach Rec 20/21? Die Listen selbst führt das Toolkit nicht. */
+    public static function isCodeShaped(string $code): bool {
+        return preg_match('/^[A-Z0-9]{2,3}$/D', $code) === 1;
+    }
+
+    /** Schreibweise in UBL und CII: Verpackungen mit vorangestelltem X, alles andere unverändert. */
+    public static function toRec20(string $code): string {
+        return self::PACKAGING_CODES[$code] ?? $code;
     }
 
     /**

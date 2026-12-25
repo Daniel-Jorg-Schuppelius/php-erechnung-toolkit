@@ -15,6 +15,7 @@ namespace ERechnungToolkit\Generators;
 use DOMDocument;
 use DOMElement;
 use ERechnungToolkit\Entities\{Order, OrderLine};
+use ERechnungToolkit\Enums\UnitCode;
 use ERRORToolkit\Traits\ErrorLog;
 use RuntimeException;
 
@@ -195,7 +196,7 @@ final class OrderGenerator {
 
         // Quantity
         $qty = $this->ubl->element($dom, $lineItem, 'cbc:Quantity', $this->ubl->amount($line->getQuantity()));
-        $qty->setAttribute('unitCode', $line->getUnitCode()->value);
+        $qty->setAttribute('unitCode', UnitCode::toRec20($line->getUnitCodeValue()));
 
         // LineExtensionAmount
         $lineExt = $this->ubl->element($dom, $lineItem, 'cbc:LineExtensionAmount', $this->ubl->amount($line->getNetAmount()));
@@ -212,7 +213,7 @@ final class OrderGenerator {
         $priceAmount->setAttribute('currencyID', $currency);
         if ($line->getBaseQuantity() !== null && $line->getBaseQuantity() !== 1.0) {
             $baseQty = $this->ubl->element($dom, $price, 'cbc:BaseQuantity', $this->ubl->amount($line->getBaseQuantity()));
-            $baseQty->setAttribute('unitCode', $line->getUnitCode()->value);
+            $baseQty->setAttribute('unitCode', UnitCode::toRec20($line->getUnitCodeValue()));
         }
         $lineItem->appendChild($price);
 
@@ -253,9 +254,9 @@ final class OrderGenerator {
         }
 
         // ClassifiedTaxCategory (optional in orders)
-        if ($line->getTaxCategory() !== null) {
+        if ($line->getTaxCategoryCode() !== null) {
             $taxCategory = $dom->createElementNS(self::CAC_NS, 'cac:ClassifiedTaxCategory');
-            $this->ubl->element($dom, $taxCategory, 'cbc:ID', $line->getTaxCategory()->value);
+            $this->ubl->element($dom, $taxCategory, 'cbc:ID', $line->getTaxCategoryCode());
             if ($line->getTaxPercent() !== null) {
                 $this->ubl->element($dom, $taxCategory, 'cbc:Percent', $this->ubl->amount($line->getTaxPercent()));
             }

@@ -29,11 +29,14 @@ use RuntimeException;
  * {@see \ERRORToolkit\Traits\ErrorLog}.
  */
 trait OpenTransReaderTrait {
+    use CodeReadingTrait;
+
     private DOMDocument $dom;
     private DOMXPath $xpath;
 
     /** Loads the XML and checks the openTRANS root element. */
     private function loadOpenTrans(string $xml, string $rootName): void {
+        $this->notices = [];
         $this->dom = new DOMDocument;
 
         $internalErrors = libxml_use_internal_errors(true);

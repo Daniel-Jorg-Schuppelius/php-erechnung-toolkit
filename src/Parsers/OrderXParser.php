@@ -20,9 +20,10 @@ use DOMElement;
 use DOMNode;
 use DOMXPath;
 use ERechnungToolkit\Entities\{Order, OrderLine, Party, PostalAddress};
-use ERechnungToolkit\Enums\{OrderProfile, TaxCategory, UnitCode};
+use ERechnungToolkit\Enums\{OrderProfile, UnitCode};
 use ERechnungToolkit\Exceptions\MalformedXmlException;
 use ERechnungToolkit\Helper\{DecimalText, LineAmountCalculator};
+use ERechnungToolkit\Traits\CodeReadingTrait;
 use ERRORToolkit\Traits\ErrorLog;
 use Exception;
 use InvalidArgumentException;
@@ -34,6 +35,7 @@ use RuntimeException;
  * Detects the SCRDMCCBDACIO message and maps it onto an {@see Order} entity.
  */
 final class OrderXParser {
+    use CodeReadingTrait;
     use ErrorLog;
 
     private const RSM_NS = 'urn:un:unece:uncefact:data:SCRDMCCBDACIOMessageStructure:100';
@@ -47,6 +49,7 @@ final class OrderXParser {
      * Parses an Order-X document from an XML string.
      */
     public function parse(string $xml): Order {
+        $this->notices = [];
         $this->dom = new DOMDocument;
 
         $internalErrors = libxml_use_internal_errors(true);
@@ -99,8 +102,7 @@ final class OrderXParser {
             $this->getValue("{$root}/rsm:ExchangedDocument/ram:IssueDateTime/udt:DateTimeString")
         ) ?? new DateTimeImmutable('today');
 
-        $currencyCode = $this->getValue("{$settlement}/ram:OrderCurrencyCode");
-        $currency = CurrencyCode::tryFrom($currencyCode ?? 'EUR') ?? CurrencyCode::Euro;
+        $currency = $this->readCurrency($this->getValue("{$settlement}/ram:OrderCurrencyCode"), 'ram:OrderCurrencyCode');
 
         $seller = $this->parseParty("{$agreement}/ram:SellerTradeParty");
         $buyer = $this->parseParty("{$agreement}/ram:BuyerTradeParty");
@@ -196,16 +198,10 @@ final class OrderXParser {
         $unitPrice = LineAmountCalculator::unitPriceOrNull($this->getNodeValue($node, "{$netPrice}/ram:ChargeAmount"), $currency)
             ?? Money::zero($currency);
 
-        $quantity = 0.0;
-        $unitCode = UnitCode::PIECE;
         $qtyNodes = $this->xpath->query('ram:SpecifiedLineTradeDelivery/ram:RequestedQuantity', $node);
         $qtyNode = $qtyNodes !== false ? $qtyNodes->item(0) : null;
-        if ($qtyNode instanceof DOMNode) {
-            $quantity = (float) $qtyNode->textContent;
-            if ($qtyNode instanceof DOMElement) {
-                $unitCode = UnitCode::tryFrom($qtyNode->getAttribute('unitCode')) ?? UnitCode::PIECE;
-            }
-        }
+        $quantity = $this->readQuantity($this->getNodeValue($node, 'ram:SpecifiedLineTradeDelivery/ram:RequestedQuantity'), $id);
+        $unitCode = $qtyNode instanceof DOMElement ? $this->readUnitCode($qtyNode->getAttribute('unitCode'), $id) : UnitCode::PIECE;
 
         $netAmount = Money::ofNullable($this->getNodeValue(
             $node,
@@ -226,7 +222,7 @@ final class OrderXParser {
             sellersItemId: $sellersItemId,
             buyersItemId: $buyersItemId,
             standardItemId: $standardItemId,
-            taxCategory: $categoryCode !== null ? TaxCategory::tryFrom($categoryCode) : null,
+            taxCategory: (string) $categoryCode !== '' ? $this->readTaxCategory((string) $categoryCode, "Position {$id}") : null,
             taxPercent: $percentValue !== null ? (float) $percentValue : null,
             baseQuantity: DecimalText::parseBaseQuantity($this->getNodeValue($node, "{$netPrice}/ram:BasisQuantity"))
         );

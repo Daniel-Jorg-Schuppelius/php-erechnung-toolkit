@@ -16,6 +16,8 @@ use CommonToolkit\ValueObjects\Money;
 use DOMDocument;
 use DOMElement;
 use ERechnungToolkit\Entities\{AllowanceCharge, Party, PostalAddress};
+use ERechnungToolkit\Enums\TaxCategory;
+use ERechnungToolkit\Helper\DecimalText;
 
 /**
  * Shared UBL building blocks for invoice and order documents.
@@ -194,10 +196,10 @@ final class UblSerializer {
             $base->setAttribute('currencyID', $currency);
         }
 
-        if ($withTax && $ac->getTaxCategory() !== null) {
+        if ($withTax && $ac->getTaxCategoryCode() !== null) {
             $taxCategory = $dom->createElementNS(self::CAC_NS, 'cac:TaxCategory');
-            $this->element($dom, $taxCategory, 'cbc:ID', $ac->getTaxCategory()->value);
-            if ($ac->getTaxPercent() !== null && $ac->getTaxCategory()->hasRate()) {
+            $this->element($dom, $taxCategory, 'cbc:ID', $ac->getTaxCategoryCode());
+            if ($ac->getTaxPercent() !== null && TaxCategory::codeHasRate($ac->getTaxCategoryCode())) {
                 $this->element($dom, $taxCategory, 'cbc:Percent', $this->amount($ac->getTaxPercent()));
             }
             $taxScheme = $dom->createElementNS(self::CAC_NS, 'cac:TaxScheme');
@@ -218,14 +220,14 @@ final class UblSerializer {
 
     /**
      * Formats a monetary/numeric amount. Money liefert seinen kanonischen Betrag
-     * (exakte Währungsskala, kein float-Zwischenschritt); Mengen und Prozentsätze
-     * werden mit zwei Nachkommastellen formatiert.
+     * (kein float-Zwischenschritt); Mengen und Prozentsätze stehen mit ihren
+     * eigenen Stellen, mindestens zwei.
      */
     public function amount(Money|float|int|null $amount): string {
         if ($amount instanceof Money) {
             return $amount->getAmount();
         }
 
-        return number_format((float) ($amount ?? 0), 2, '.', '');
+        return DecimalText::format($amount ?? 0);
     }
 }

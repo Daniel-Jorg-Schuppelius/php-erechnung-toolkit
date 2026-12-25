@@ -20,6 +20,7 @@ use DOMXPath;
 use ERechnungToolkit\Entities\{DespatchAdvice, DespatchLine, Party, PostalAddress};
 use ERechnungToolkit\Enums\UnitCode;
 use ERechnungToolkit\Exceptions\MalformedXmlException;
+use ERechnungToolkit\Traits\CodeReadingTrait;
 use ERRORToolkit\Traits\ErrorLog;
 use Exception;
 use InvalidArgumentException;
@@ -32,6 +33,7 @@ use RuntimeException;
  * {@see DespatchAdvice} entity.
  */
 final class DespatchAdviceParser {
+    use CodeReadingTrait;
     use ErrorLog;
 
     private const DA_NS = 'urn:oasis:names:specification:ubl:schema:xsd:DespatchAdvice-2';
@@ -45,6 +47,7 @@ final class DespatchAdviceParser {
      * Parses a UBL Despatch Advice from an XML string.
      */
     public function parse(string $xml): DespatchAdvice {
+        $this->notices = [];
         $this->dom = new DOMDocument;
 
         $internalErrors = libxml_use_internal_errors(true);
@@ -168,16 +171,10 @@ final class DespatchAdviceParser {
     private function parseLine(DOMElement $node): DespatchLine {
         $id = $this->getNodeValue($node, 'cbc:ID') ?? '';
 
-        $quantity = 0.0;
-        $unitCode = UnitCode::PIECE;
         $qtyNodes = $this->xpath->query('cbc:DeliveredQuantity', $node);
         $qtyNode = $qtyNodes !== false ? $qtyNodes->item(0) : null;
-        if ($qtyNode instanceof DOMNode) {
-            $quantity = (float) $qtyNode->textContent;
-            if ($qtyNode instanceof DOMElement) {
-                $unitCode = UnitCode::tryFrom($qtyNode->getAttribute('unitCode')) ?? UnitCode::PIECE;
-            }
-        }
+        $quantity = $this->readQuantity($this->getNodeValue($node, 'cbc:DeliveredQuantity'), $id);
+        $unitCode = $qtyNode instanceof DOMElement ? $this->readUnitCode($qtyNode->getAttribute('unitCode'), $id) : UnitCode::PIECE;
 
         $backorderValue = $this->getNodeValue($node, 'cbc:BackorderQuantity');
 
@@ -190,7 +187,7 @@ final class DespatchAdviceParser {
             itemDescription: $this->getNodeValue($node, 'cac:Item/cbc:Description'),
             sellersItemId: $this->getNodeValue($node, 'cac:Item/cac:SellersItemIdentification/cbc:ID'),
             buyersItemId: $this->getNodeValue($node, 'cac:Item/cac:BuyersItemIdentification/cbc:ID'),
-            backorderQuantity: $backorderValue !== null ? (float) $backorderValue : null,
+            backorderQuantity: $backorderValue !== null ? $this->readQuantity($backorderValue, $id) : null,
             backorderReason: $this->getNodeValue($node, 'cbc:BackorderReason'),
             note: $this->getNodeValue($node, 'cbc:Note')
         );
