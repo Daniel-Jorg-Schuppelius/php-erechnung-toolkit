@@ -18,6 +18,7 @@ use DateTimeImmutable;
 use DOMElement;
 use ERechnungToolkit\Entities\{Order, OrderLine};
 use ERechnungToolkit\Enums\UnitCode;
+use ERechnungToolkit\Helper\{DecimalText, LineAmountCalculator};
 use ERechnungToolkit\Traits\OpenTransReaderTrait;
 use ERRORToolkit\Traits\ErrorLog;
 
@@ -82,8 +83,11 @@ final class OpenTransOrderParser {
         $id = $this->getNodeValue($node, 'ot:LINE_ITEM_ID') ?? '';
         $quantity = (float) ($this->getNodeValue($node, 'ot:QUANTITY') ?? '0');
         $unitCode = UnitCode::tryFrom($this->getNodeValue($node, 'bmecat:ORDER_UNIT') ?? '') ?? UnitCode::PIECE;
-        $unitPrice = Money::ofNullable($this->getNodeValue($node, 'ot:PRODUCT_PRICE_FIX/bmecat:PRICE_AMOUNT'), $currency) ?? Money::zero($currency);
-        $netAmount = Money::ofNullable($this->getNodeValue($node, 'ot:PRICE_LINE_AMOUNT'), $currency) ?? $unitPrice->times($quantity);
+        $unitPrice = LineAmountCalculator::unitPriceOrNull($this->getNodeValue($node, 'ot:PRODUCT_PRICE_FIX/bmecat:PRICE_AMOUNT'), $currency)
+            ?? Money::zero($currency);
+        $baseQuantity = DecimalText::parseBaseQuantity($this->getNodeValue($node, 'ot:PRODUCT_PRICE_FIX/bmecat:PRICE_QUANTITY'));
+        $netAmount = Money::ofNullable($this->getNodeValue($node, 'ot:PRICE_LINE_AMOUNT'), $currency)
+            ?? LineAmountCalculator::netAmount($unitPrice, $quantity, $baseQuantity);
 
         return new OrderLine(
             id: $id,
@@ -96,7 +100,8 @@ final class OpenTransOrderParser {
             sellersItemId: $this->getNodeValue($node, 'ot:PRODUCT_ID/bmecat:SUPPLIER_PID'),
             buyersItemId: $this->getNodeValue($node, 'ot:PRODUCT_ID/bmecat:BUYER_PID'),
             standardItemId: $this->getNodeValue($node, 'ot:PRODUCT_ID/bmecat:INTERNATIONAL_PID'),
-            note: $this->getNodeValue($node, 'ot:REMARKS')
+            note: $this->getNodeValue($node, 'ot:REMARKS'),
+            baseQuantity: $baseQuantity
         );
     }
 }

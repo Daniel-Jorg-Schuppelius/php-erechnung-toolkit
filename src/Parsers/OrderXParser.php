@@ -22,6 +22,7 @@ use DOMXPath;
 use ERechnungToolkit\Entities\{Order, OrderLine, Party, PostalAddress};
 use ERechnungToolkit\Enums\{OrderProfile, TaxCategory, UnitCode};
 use ERechnungToolkit\Exceptions\MalformedXmlException;
+use ERechnungToolkit\Helper\{DecimalText, LineAmountCalculator};
 use ERRORToolkit\Traits\ErrorLog;
 use Exception;
 use InvalidArgumentException;
@@ -191,10 +192,9 @@ final class OrderXParser {
         $buyersItemId = $this->getNodeValue($node, 'ram:SpecifiedTradeProduct/ram:BuyerAssignedID');
         $standardItemId = $this->getNodeValue($node, 'ram:SpecifiedTradeProduct/ram:GlobalID');
 
-        $unitPrice = Money::ofNullable($this->getNodeValue(
-            $node,
-            'ram:SpecifiedLineTradeAgreement/ram:NetPriceProductTradePrice/ram:ChargeAmount'
-        ), $currency) ?? Money::zero($currency);
+        $netPrice = 'ram:SpecifiedLineTradeAgreement/ram:NetPriceProductTradePrice';
+        $unitPrice = LineAmountCalculator::unitPriceOrNull($this->getNodeValue($node, "{$netPrice}/ram:ChargeAmount"), $currency)
+            ?? Money::zero($currency);
 
         $quantity = 0.0;
         $unitCode = UnitCode::PIECE;
@@ -227,7 +227,8 @@ final class OrderXParser {
             buyersItemId: $buyersItemId,
             standardItemId: $standardItemId,
             taxCategory: $categoryCode !== null ? TaxCategory::tryFrom($categoryCode) : null,
-            taxPercent: $percentValue !== null ? (float) $percentValue : null
+            taxPercent: $percentValue !== null ? (float) $percentValue : null,
+            baseQuantity: DecimalText::parseBaseQuantity($this->getNodeValue($node, "{$netPrice}/ram:BasisQuantity"))
         );
     }
 

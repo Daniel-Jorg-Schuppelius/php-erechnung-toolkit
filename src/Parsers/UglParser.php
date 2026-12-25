@@ -50,6 +50,9 @@ final class UglParser {
         'L' => 'LTR',
     ];
 
+    /** Preiseinheit nach Datanorm 4.0, soweit der Preis nicht je 1 gilt. */
+    private const PRICE_UNITS = ['1' => 10.0, '2' => 100.0, '3' => 1000.0];
+
     /**
      * Parses a UGL order from a string.
      */
@@ -191,6 +194,7 @@ final class UglParser {
             itemDescription: $this->alpha($record, 90, 129) ?: null,
             sellersItemId: $this->alpha($record, 24, 38) ?: null,
             taxPercent: ($tax = $this->num($record, 189, 193, 2)) > 0 ? $tax : null,
+            baseQuantity: self::PRICE_UNITS[$this->alpha($record, 141, 141)] ?? null,
             note: $this->joinTexts($texts)
         );
     }

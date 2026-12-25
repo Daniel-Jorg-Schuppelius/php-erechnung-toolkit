@@ -22,6 +22,7 @@ use DOMXPath;
 use ERechnungToolkit\Entities\{AllowanceCharge, Document, InvoiceLine, MonetaryTotal, Party, PaymentTerms, Period, PostalAddress, SupportingDocument, TaxSubtotal, TaxTotal};
 use ERechnungToolkit\Enums\{AllowanceChargeReasonCode, ERechnungProfile, InvoiceType, PaymentMeansCode, TaxCategory, UnitCode};
 use ERechnungToolkit\Exceptions\{MalformedXmlException, UnsupportedFormatException};
+use ERechnungToolkit\Helper\{DecimalText, LineAmountCalculator};
 use ERRORToolkit\Traits\ErrorLog;
 use Exception;
 use InvalidArgumentException;
@@ -651,7 +652,7 @@ final class ERechnungParser {
         $itemName = $this->getNodeValue($node, 'cac:Item/cbc:Name') ?? '';
         $itemDescription = $this->getNodeValue($node, 'cac:Item/cbc:Description');
 
-        $unitPrice = $this->money($this->getNodeValue($node, 'cac:Price/cbc:PriceAmount'), $currency);
+        $unitPrice = $this->unitPrice($this->getNodeValue($node, 'cac:Price/cbc:PriceAmount'), $currency);
 
         $taxCategoryCode = $this->getNodeValue($node, 'cac:Item/cac:ClassifiedTaxCategory/cbc:ID');
         $taxPercent = (float) ($this->getNodeValue($node, 'cac:Item/cac:ClassifiedTaxCategory/cbc:Percent') ?? '0');
@@ -672,6 +673,7 @@ final class ERechnungParser {
             sellersItemId: $sellersItemId,
             buyersItemId: $buyersItemId,
             note: $this->getNodeValue($node, 'cbc:Note'),
+            baseQuantity: $this->baseQuantity($this->getNodeValue($node, 'cac:Price/cbc:BaseQuantity'), $id),
             accountingCost: $this->getNodeValue($node, 'cbc:AccountingCost'),
             period: $this->ublPeriod($this->firstNode('cac:InvoicePeriod', $node)),
             objectIdentifier: $this->getNodeValue($node, "cac:DocumentReference[cbc:DocumentTypeCode='130']/cbc:ID"),
@@ -873,10 +875,8 @@ final class ERechnungParser {
             }
         }
 
-        $unitPrice = $this->money(
-            $this->firstText("{$this->cii['lineAgreement']}/ram:NetPriceProductTradePrice/ram:ChargeAmount", $node),
-            $currency
-        );
+        $netPrice = "{$this->cii['lineAgreement']}/ram:NetPriceProductTradePrice";
+        $unitPrice = $this->unitPrice($this->firstText("{$netPrice}/ram:ChargeAmount", $node), $currency);
 
         $netAmount = $this->money(
             $this->firstText("{$this->cii['lineSettlement']}/{$this->cii['lineSummation']}/ram:LineTotalAmount", $node),
@@ -904,6 +904,7 @@ final class ERechnungParser {
             taxPercent: $taxPercent,
             itemDescription: $itemDescription,
             sellersItemId: $sellersItemId,
+            baseQuantity: $this->baseQuantity($this->firstText("{$netPrice}/ram:BasisQuantity", $node), $id),
             period: $this->isZugferd1 ? null : $this->ciiPeriod($this->firstNode("{$this->cii['lineSettlement']}/ram:BillingSpecifiedPeriod", $node)),
             objectIdentifier: $this->isZugferd1 ? null : $this->getNodeValue($node, "{$this->cii['lineSettlement']}/ram:AdditionalReferencedDocument[ram:TypeCode='130']/ram:IssuerAssignedID"),
             objectIdentifierScheme: $this->isZugferd1 ? null : $this->getNodeValue($node, "{$this->cii['lineSettlement']}/ram:AdditionalReferencedDocument[ram:TypeCode='130']/ram:ReferenceTypeCode")
@@ -1140,6 +1141,25 @@ final class ERechnungParser {
      */
     private function money(?string $value, CurrencyCode $currency): Money {
         return Money::ofNullable($value, $currency) ?? Money::zero($currency);
+    }
+
+    /**
+     * Einzelpreis (BT-146) mit den Stellen der Quelle (fehlendes Element = 0).
+     */
+    private function unitPrice(?string $value, CurrencyCode $currency): Money {
+        return LineAmountCalculator::unitPriceOrNull($value, $currency) ?? Money::zero($currency);
+    }
+
+    /**
+     * Preisbasismenge (BT-149) einer Position; unbrauchbar heißt: der Preis gilt je Einheit, mit Hinweis.
+     */
+    private function baseQuantity(?string $value, string $lineId): ?float {
+        $quantity = DecimalText::parseBaseQuantity($value);
+        if ($quantity === null && $value !== null && $value !== '') {
+            $this->notices[] = "Position {$lineId}: Preisbasismenge nicht lesbar oder nicht größer als 0, der Preis gilt je Einheit.";
+        }
+
+        return $quantity;
     }
 
     private function getNodeValue(DOMElement $node, string $xpath): ?string {

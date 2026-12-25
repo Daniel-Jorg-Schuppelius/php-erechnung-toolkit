@@ -110,6 +110,23 @@ well-formed XML with an unknown root element. Both extend `RuntimeException`;
 the same applies to the Order-X, UBL Order, Despatch Advice, BMEcat and
 openTRANS parsers.
 
+## Unit Prices and Line Amounts
+
+The unit price (BT-146) keeps its own decimals, the line net amount (BT-131) is
+rounded once to the decimals of the currency: quantity x price / price base
+quantity (BT-149). Builders, `InvoiceLine::create()`, `OrderLine::create()` and
+the parsers share this rule (`Helper\LineAmountCalculator`).
+
+```php
+$builder
+    ->addLine('Diesel', 40, 1.659, 19.0, UnitCode::LITRE)      // 66.36, price stays 1.659
+    ->addLine('Schrauben', 250, 4.565, baseQuantity: 100.0);   // 11.41 at 4.565 per 100
+```
+
+`getUnitPrice()` therefore may carry more than two decimals; every other amount
+has those of the currency. The UGL price field holds two decimals only, finer
+prices are written with the price unit (per 10, 100 or 1000).
+
 ## Supported Profiles
 
 | Profile | Description |

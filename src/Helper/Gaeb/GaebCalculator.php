@@ -35,6 +35,9 @@ final class GaebCalculator {
     /** Amounts travel with two decimals; only the unit price is finer. */
     private const AMOUNT_SCALE = 2;
 
+    /** Holds the exact product of unit price and quantity, so that only the item total is rounded. */
+    private const WORK_SCALE = 12;
+
     /**
      * Total of one item: quantity times unit price, rounded commercially.
      * Returns null when the item carries no money at all.
@@ -56,7 +59,10 @@ final class GaebCalculator {
             return null;
         }
 
-        return $unitPrice->times($quantity, RoundingMode::HalfUp)->withScale(self::AMOUNT_SCALE, RoundingMode::HalfUp);
+        // Einmal am Produkt runden, nicht erst auf die vier Stellen des Einheitspreises: 0,04496 sind 0,04.
+        return $unitPrice->withScale(self::WORK_SCALE)
+            ->times($quantity, RoundingMode::HalfUp)
+            ->withScale(self::AMOUNT_SCALE, RoundingMode::HalfUp);
     }
 
     /**
@@ -128,9 +134,8 @@ final class GaebCalculator {
         }
 
         return $this->markupBase($boq, $item)
-            ->times($rate->getAmount(), RoundingMode::HalfUp)
-            ->dividedBy('100', RoundingMode::HalfUp)
-            ->withScale(self::AMOUNT_SCALE, RoundingMode::HalfUp);
+            ->withScale(self::AMOUNT_SCALE, RoundingMode::HalfUp)
+            ->percentage($rate->getAmount(), RoundingMode::HalfUp);
     }
 
     /**

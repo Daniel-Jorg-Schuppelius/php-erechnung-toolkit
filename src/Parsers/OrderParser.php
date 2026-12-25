@@ -22,6 +22,7 @@ use DOMXPath;
 use ERechnungToolkit\Entities\{Order, OrderLine, Party, PostalAddress};
 use ERechnungToolkit\Enums\{OrderProfile, TaxCategory, UnitCode};
 use ERechnungToolkit\Exceptions\MalformedXmlException;
+use ERechnungToolkit\Helper\{DecimalText, LineAmountCalculator};
 use ERRORToolkit\Traits\ErrorLog;
 use Exception;
 use InvalidArgumentException;
@@ -203,7 +204,7 @@ final class OrderParser {
         }
 
         $netAmount = Money::ofNullable($this->getNodeValue($node, 'cbc:LineExtensionAmount'), $currency) ?? Money::zero($currency);
-        $unitPrice = Money::ofNullable($this->getNodeValue($node, 'cac:Price/cbc:PriceAmount'), $currency) ?? Money::zero($currency);
+        $unitPrice = LineAmountCalculator::unitPriceOrNull($this->getNodeValue($node, 'cac:Price/cbc:PriceAmount'), $currency) ?? Money::zero($currency);
 
         $itemName = $this->getNodeValue($node, 'cac:Item/cbc:Name') ?? '';
         $itemDescription = $this->getNodeValue($node, 'cac:Item/cbc:Description');
@@ -225,7 +226,8 @@ final class OrderParser {
             buyersItemId: $buyersItemId,
             taxCategory: $taxCategoryCode !== null ? TaxCategory::tryFrom($taxCategoryCode) : null,
             taxPercent: $taxPercentValue !== null ? (float) $taxPercentValue : null,
-            note: $this->getNodeValue($node, 'cbc:Note')
+            note: $this->getNodeValue($node, 'cbc:Note'),
+            baseQuantity: DecimalText::parseBaseQuantity($this->getNodeValue($node, 'cac:Price/cbc:BaseQuantity'))
         );
     }
 

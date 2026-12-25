@@ -99,6 +99,8 @@ class XRechnungConformanceTest extends BaseTestCase {
             'Reverse Charge mit Registernummer CII' => ['cii', 'reverse-charge'],
             'Gemischte Kategorien UBL' => ['ubl', 'mixed'],
             'Gemischte Kategorien CII' => ['cii', 'mixed'],
+            'Feine Preise und Preisbasismenge UBL' => ['ubl', 'fine-prices'],
+            'Feine Preise und Preisbasismenge CII' => ['cii', 'fine-prices'],
         ];
     }
 
@@ -119,6 +121,7 @@ class XRechnungConformanceTest extends BaseTestCase {
             'not-subject' => $this->notSubjectXRechnung(),
             'reverse-charge' => $this->reverseChargeXRechnung(),
             'mixed' => $this->mixedCategoriesXRechnung(),
+            'fine-prices' => $this->finePricesXRechnung(),
             default => $this->fullXRechnung(),
         };
         $xml = $this->generate($document, cii: $syntax === 'cii');

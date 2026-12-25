@@ -15,12 +15,14 @@ namespace ERechnungToolkit\Entities;
 use CommonToolkit\Enums\CurrencyCode;
 use CommonToolkit\ValueObjects\Money;
 use ERechnungToolkit\Enums\{AllowanceChargeReasonCode, TaxCategory};
+use ERechnungToolkit\Helper\LineAmountCalculator;
 
 /**
  * Allowance/Charge for E-Rechnung (EN 16931).
  *
  * Represents document or line level allowances (discounts) and charges (surcharges).
- * Beträge sind {@see Money}-Value-Objects; Prozentsätze bleiben skalar.
+ * Beträge sind {@see Money}-Value-Objects in den Stellen der Währung (BR-DEC);
+ * Prozentsätze bleiben skalar.
  */
 final class AllowanceCharge {
     public function __construct(
@@ -32,7 +34,10 @@ final class AllowanceCharge {
         private ?float $percentage = null,
         private ?TaxCategory $taxCategory = null,
         private ?float $taxPercent = null
-    ) {}
+    ) {
+        $this->amount = LineAmountCalculator::amount($amount);
+        $this->baseAmount = $baseAmount !== null ? LineAmountCalculator::amount($baseAmount) : null;
+    }
 
     /**
      * Returns true if this is a charge (Zuschlag), false if allowance (Rabatt).
@@ -127,7 +132,7 @@ final class AllowanceCharge {
     ): self {
         return new self(
             chargeIndicator: false,
-            amount: $baseAmount->percentage($percentage),
+            amount: LineAmountCalculator::amount($baseAmount)->percentage($percentage),
             reasonCode: $reasonCode,
             reason: $reason,
             baseAmount: $baseAmount,

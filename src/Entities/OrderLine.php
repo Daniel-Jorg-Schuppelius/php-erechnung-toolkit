@@ -15,6 +15,7 @@ namespace ERechnungToolkit\Entities;
 use CommonToolkit\Enums\CurrencyCode;
 use CommonToolkit\ValueObjects\Money;
 use ERechnungToolkit\Enums\{TaxCategory, UnitCode};
+use ERechnungToolkit\Helper\LineAmountCalculator;
 
 /**
  * Order Line for a UBL Order (Peppol BIS Order / XBestellung).
@@ -47,6 +48,7 @@ final class OrderLine {
         $this->unitCode = is_string($unitCode)
             ? (UnitCode::tryFrom($unitCode) ?? UnitCode::PIECE)
             : $unitCode;
+        $this->netAmount = LineAmountCalculator::amount($netAmount);
     }
 
     public function getId(): string {
@@ -127,16 +129,18 @@ final class OrderLine {
         float $quantity,
         Money $unitPrice,
         UnitCode $unitCode = UnitCode::PIECE,
-        ?string $sellersItemId = null
+        ?string $sellersItemId = null,
+        ?float $baseQuantity = null
     ): self {
         return new self(
             id: $id,
             quantity: $quantity,
             unitCode: $unitCode,
-            netAmount: $unitPrice->times($quantity),
+            netAmount: LineAmountCalculator::netAmount($unitPrice, $quantity, $baseQuantity),
             itemName: $itemName,
             unitPrice: $unitPrice,
-            sellersItemId: $sellersItemId
+            sellersItemId: $sellersItemId,
+            baseQuantity: $baseQuantity
         );
     }
 }

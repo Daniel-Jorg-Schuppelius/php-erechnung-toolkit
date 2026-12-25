@@ -15,6 +15,7 @@ namespace ERechnungToolkit\Generators;
 use CommonToolkit\Entities\HTML\{Document as HtmlDocument, Element};
 use ERechnungToolkit\Entities\{Document, InvoiceLine, LeitwegId, PostalAddress, TaxSubtotal};
 use ERechnungToolkit\Enums\NoteSubjectCode;
+use ERechnungToolkit\Helper\DecimalText;
 
 /**
  * Generator für HTML-Darstellung von E-Rechnungen.
@@ -399,6 +400,9 @@ CSS;
         $quantity = number_format($line->getQuantity(), 0, ',', '.');
         $unit = $line->getUnitCode()->abbreviation();
         $unitPrice = $line->getUnitPrice()->format(false) . ' ' . $currency;
+        if ($line->getBaseQuantity() !== null && $line->getBaseQuantity() !== 1.0) {
+            $unitPrice .= ' je ' . DecimalText::german($line->getBaseQuantity());
+        }
         $netAmount = $line->getNetAmount()->format(false) . ' ' . $currency;
 
         $itemName = $line->getItemName();

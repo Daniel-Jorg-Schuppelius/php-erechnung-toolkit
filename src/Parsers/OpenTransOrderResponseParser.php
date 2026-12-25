@@ -13,10 +13,10 @@ declare(strict_types=1);
 namespace ERechnungToolkit\Parsers;
 
 use CommonToolkit\Enums\CurrencyCode;
-use CommonToolkit\ValueObjects\Money;
 use DateTimeImmutable;
 use DOMElement;
 use ERechnungToolkit\Entities\{OrderResponse, OrderResponseLine};
+use ERechnungToolkit\Helper\LineAmountCalculator;
 use ERechnungToolkit\Traits\OpenTransReaderTrait;
 use ERRORToolkit\Traits\ErrorLog;
 
@@ -65,7 +65,7 @@ final class OpenTransOrderResponseParser {
             quantity: (float) ($this->getNodeValue($node, 'ot:QUANTITY') ?? '0'),
             unitCode: $this->getNodeValue($node, 'bmecat:ORDER_UNIT') ?? '',
             itemName: $this->getNodeValue($node, 'ot:PRODUCT_ID/bmecat:DESCRIPTION_SHORT') ?? '',
-            unitPrice: Money::ofNullable($this->getNodeValue($node, 'ot:PRODUCT_PRICE_FIX/bmecat:PRICE_AMOUNT'), $currency),
+            unitPrice: LineAmountCalculator::unitPriceOrNull($this->getNodeValue($node, 'ot:PRODUCT_PRICE_FIX/bmecat:PRICE_AMOUNT'), $currency),
             sellersItemId: $this->getNodeValue($node, 'ot:PRODUCT_ID/bmecat:SUPPLIER_PID'),
             buyersItemId: $this->getNodeValue($node, 'ot:PRODUCT_ID/bmecat:BUYER_PID'),
             deliveryDate: $this->getDate('ot:DELIVERY_DATE/ot:DELIVERY_START_DATE', $node) ?? $headerDelivery,

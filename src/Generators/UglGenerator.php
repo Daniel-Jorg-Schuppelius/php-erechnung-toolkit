@@ -12,9 +12,10 @@ declare(strict_types=1);
 
 namespace ERechnungToolkit\Generators;
 
-use CommonToolkit\ValueObjects\Money;
+use CommonToolkit\ValueObjects\{Decimal, Money};
 use ERechnungToolkit\Entities\{AllowanceCharge, Order, OrderLine};
 use ERechnungToolkit\Enums\{AllowanceChargeReasonCode, UnitCode};
+use ERechnungToolkit\Helper\DecimalText;
 use ERRORToolkit\Traits\ErrorLog;
 
 /**
@@ -60,6 +61,14 @@ final class UglGenerator {
         'KGM' => 'KG',  // kilogram
         'LTR' => 'L',   // litre
     ];
+
+    /** Preiseinheit nach Datanorm 4.0: Code -> Einheiten, auf die sich der Preis bezieht. */
+    private const PRICE_UNITS = ['0' => 1, '1' => 10, '2' => 100, '3' => 1000];
+
+    /** Größter Wert des elfstelligen Preisfelds (zwei Nachkommastellen). */
+    private const PRICE_MAX = '999999999.99';
+
+    private const PRICE_WORK_SCALE = 12;
 
     /**
      * Generates a UGL 5.0 order (KOP + POA* + END).
@@ -169,8 +178,9 @@ final class UglGenerator {
         $rec = $this->putNum($rec, 39, 49, $line->getQuantity(), 3);
         $rec = $this->putAlpha($rec, 50, 89, $line->getItemName());
         $rec = $this->putAlpha($rec, 90, 129, (string) ($line->getItemDescription() ?? ''));
-        $rec = $this->putNum($rec, 130, 140, $line->getUnitPrice(), 2);
-        $rec = $this->putAlpha($rec, 141, 141, '0'); // Preiseinheit 0 = je 1 (Datanorm 4.0)
+        [$price, $priceUnit] = $this->priceWithUnit($line);
+        $rec = $this->putNum($rec, 130, 140, $price, 2);
+        $rec = $this->putAlpha($rec, 141, 141, $priceUnit);
         $rec = $this->putNum($rec, 142, 152, $line->getNetAmount(), 2);
         $rec = $this->putNum($rec, 153, 157, 0.0, 2); // Rabatt 1
         $rec = $this->putNum($rec, 158, 162, 0.0, 2); // Rabatt 2
@@ -182,6 +192,32 @@ final class UglGenerator {
         $rec = $this->putNum($rec, 189, 193, $line->getTaxPercent() ?? 0.0, 2);
 
         return $rec;
+    }
+
+    /**
+     * Preisfeld und Preiseinheit: Das Feld fasst zwei Nachkommastellen, ein
+     * Preis von 0,0456 geht deshalb als 4,56 je 100. Reicht keine Einheit,
+     * verliert die größte noch passende am wenigsten.
+     *
+     * @return array{0: Money, 1: string}
+     */
+    private function priceWithUnit(OrderLine $line): array {
+        $unitPrice = $line->getUnitPrice();
+        $base = DecimalText::decimal($line->getBaseQuantity() ?? 1.0);
+        $price = $unitPrice->getDecimal()->dividedBy($base, self::PRICE_WORK_SCALE);
+        $priceUnit = '0';
+        foreach (self::PRICE_UNITS as $code => $units) {
+            $candidate = $unitPrice->getDecimal()->times(Decimal::of($units))->dividedBy($base, self::PRICE_WORK_SCALE);
+            if ($candidate->abs()->withScale(2)->greaterThan(Decimal::of(self::PRICE_MAX))) {
+                break;
+            }
+            [$price, $priceUnit] = [$candidate, (string) $code];
+            if ($price->equals($price->withScale(2))) {
+                break;
+            }
+        }
+
+        return [Money::of($price->getValue(), $unitPrice->getCurrency(), 2), $priceUnit];
     }
 
     private function pot(OrderLine $line, int $position): string {

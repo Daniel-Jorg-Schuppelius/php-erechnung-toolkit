@@ -15,12 +15,14 @@ namespace ERechnungToolkit\Entities;
 use CommonToolkit\Enums\CurrencyCode;
 use CommonToolkit\ValueObjects\Money;
 use ERechnungToolkit\Enums\{TaxCategory, UnitCode};
+use ERechnungToolkit\Helper\LineAmountCalculator;
 
 /**
  * Invoice Line for E-Rechnung (EN 16931).
  *
  * Represents a single line item in the invoice. Beträge sind {@see Money},
- * Mengen und Prozentsätze bleiben skalar.
+ * Mengen und Prozentsätze bleiben skalar. Der Einzelpreis (BT-146) behält seine
+ * Stellenzahl, der Nettobetrag (BT-131) die der Währung.
  */
 final class InvoiceLine {
     /** @var AllowanceCharge[] */
@@ -52,6 +54,7 @@ final class InvoiceLine {
         $this->unitCode = is_string($unitCode)
             ? (UnitCode::tryFrom($unitCode) ?? UnitCode::PIECE)
             : $unitCode;
+        $this->netAmount = LineAmountCalculator::amount($netAmount);
     }
 
     public function getId(): string {
@@ -78,6 +81,7 @@ final class InvoiceLine {
         return $this->itemName;
     }
 
+    /** Einzelpreis (BT-146) je {@see getBaseQuantity()} Einheiten, mit eigener Stellenzahl. */
     public function getUnitPrice(): Money {
         return $this->unitPrice;
     }
@@ -114,6 +118,7 @@ final class InvoiceLine {
         return $this->note;
     }
 
+    /** Preisbasismenge (BT-149); null = der Preis gilt je Einheit. */
     public function getBaseQuantity(): ?float {
         return $this->baseQuantity;
     }
@@ -192,7 +197,8 @@ final class InvoiceLine {
     }
 
     /**
-     * Creates a simple invoice line.
+     * Creates a simple invoice line; the net amount is quantity x price / base
+     * quantity, rounded once to the decimals of the currency.
      */
     public static function create(
         string $id,
@@ -201,19 +207,19 @@ final class InvoiceLine {
         Money $unitPrice,
         float $taxPercent = 19.0,
         UnitCode $unitCode = UnitCode::PIECE,
-        TaxCategory $taxCategory = TaxCategory::STANDARD
+        TaxCategory $taxCategory = TaxCategory::STANDARD,
+        ?float $baseQuantity = null
     ): self {
-        $netAmount = $unitPrice->times($quantity);
-
         return new self(
             id: $id,
             quantity: $quantity,
             unitCode: $unitCode,
-            netAmount: $netAmount,
+            netAmount: LineAmountCalculator::netAmount($unitPrice, $quantity, $baseQuantity),
             itemName: $itemName,
             unitPrice: $unitPrice,
             taxCategory: $taxCategory,
-            taxPercent: $taxPercent
+            taxPercent: $taxPercent,
+            baseQuantity: $baseQuantity
         );
     }
 

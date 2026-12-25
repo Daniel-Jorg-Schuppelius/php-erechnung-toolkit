@@ -17,6 +17,7 @@ use CommonToolkit\ValueObjects\Money;
 use DateTimeImmutable;
 use ERechnungToolkit\Entities\{AllowanceCharge, Order, OrderLine, Party, PostalAddress};
 use ERechnungToolkit\Enums\{OrderProfile, TaxCategory, UnitCode};
+use ERechnungToolkit\Helper\LineAmountCalculator;
 use ERechnungToolkit\Traits\MoneyInputTrait;
 use ERRORToolkit\Traits\ErrorLog;
 use InvalidArgumentException;
@@ -248,6 +249,8 @@ final class OrderBuilder {
 
     /**
      * Adds an order line; the net amount is derived from quantity and unit price.
+     *
+     * @param float|null $baseQuantity Preisbasismenge, etwa 100 bei einem Preis je 100 Stück
      */
     public function addLine(
         string $itemName,
@@ -257,21 +260,23 @@ final class OrderBuilder {
         ?string $sellersItemId = null,
         ?float $taxPercent = null,
         ?TaxCategory $taxCategory = null,
-        ?string $itemDescription = null
+        ?string $itemDescription = null,
+        ?float $baseQuantity = null
     ): self {
         $this->lineCounter++;
-        $price = $this->toMoney($unitPrice);
+        $price = $this->toUnitPrice($unitPrice);
         $this->lines[] = new OrderLine(
             id: (string) $this->lineCounter,
             quantity: $quantity,
             unitCode: $unitCode ?? UnitCode::PIECE,
-            netAmount: $price->times($quantity),
+            netAmount: LineAmountCalculator::netAmount($price, $quantity, $baseQuantity),
             itemName: $itemName,
             unitPrice: $price,
             itemDescription: $itemDescription,
             sellersItemId: $sellersItemId,
             taxCategory: $taxCategory,
-            taxPercent: $taxPercent
+            taxPercent: $taxPercent,
+            baseQuantity: $baseQuantity
         );
         return $this;
     }

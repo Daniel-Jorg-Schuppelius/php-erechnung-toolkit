@@ -128,6 +128,9 @@ final class OpenTransOrderGenerator implements OpenTransNamespaceInterface {
         $priceFix = $this->ot('PRODUCT_PRICE_FIX');
         $this->bmecatText($priceFix, 'PRICE_AMOUNT', $this->amount($line->getUnitPrice()));
         $this->bmecatText($priceFix, 'PRICE_CURRENCY', $currency);
+        if ($line->getBaseQuantity() !== null && $line->getBaseQuantity() !== 1.0) {
+            $this->bmecatText($priceFix, 'PRICE_QUANTITY', $this->number($line->getBaseQuantity()));
+        }
         $item->appendChild($priceFix);
 
         $this->otText($item, 'PRICE_LINE_AMOUNT', $this->amount($line->getNetAmount()));
