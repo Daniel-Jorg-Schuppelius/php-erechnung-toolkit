@@ -120,6 +120,24 @@ class DocumentTypeTest extends BaseTestCase {
         $this->assertStringContainsString('DOCTYPE', $result->getErrors()[0]->getText());
     }
 
+    /** Der Grund ist die Deklaration, auch wenn libxml schon am Laden scheitert - bei vielen Entitäten je nach Fassung. */
+    public function test_the_document_type_is_named_even_if_loading_fails(): void {
+        $declaration = '<?xml version="1.0" encoding="UTF-8"?><!-- Export --><!DOCTYPE a SYSTEM "a.dtd" [<!ENTITY e "' . str_repeat('9', 20_000) . '">]>';
+        $many = $declaration . '<a>' . str_repeat('<b>&e;</b>', 1_000) . '</a>';
+        $broken = $declaration . '<a>&e;';
+        foreach ([$many, $broken, $this->utf16($many), $this->utf16($broken)] as $xml) {
+            foreach ([false, true] as $externalDtdAllowed) {
+                $this->assertSame(MalformedXmlException::DOCUMENT_TYPE, $this->loadingError($xml, $externalDtdAllowed)->getCode());
+                $this->assertStringNotContainsString('9999', $this->loadingError($xml, $externalDtdAllowed)->getMessage());
+            }
+        }
+
+        $external = '<!DOCTYPE a SYSTEM "a.dtd"><a>';
+        $this->assertSame(MalformedXmlException::DOCUMENT_TYPE, $this->loadingError($external)->getCode());
+        $this->assertStringStartsWith('Failed to parse XML: ', $this->loadingError($external, true)->getMessage());
+        $this->assertStringStartsWith('Failed to parse XML: ', $this->loadingError('<!-- <!DOCTYPE a> --><a>')->getMessage());
+    }
+
     public function test_empty_input_is_malformed_xml(): void {
         $this->expectException(MalformedXmlException::class);
         (new ERechnungParser)->parse('');
@@ -137,6 +155,15 @@ class DocumentTypeTest extends BaseTestCase {
             $this->assertFalse(libxml_use_internal_errors($before));
         }
         $this->assertSame([], libxml_get_errors());
+    }
+
+    private function loadingError(string $xml, bool $externalDtdAllowed = false): MalformedXmlException {
+        try {
+            XmlLoader::load($xml, externalDtdAllowed: $externalDtdAllowed);
+        } catch (MalformedXmlException $e) {
+            return $e;
+        }
+        $this->fail('Das Dokument wurde gelesen.');
     }
 
     private function withDoctype(string $xml, string $declaration): string {

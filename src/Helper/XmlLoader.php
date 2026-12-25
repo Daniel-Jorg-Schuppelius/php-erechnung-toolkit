@@ -42,7 +42,8 @@ final class XmlLoader {
 
         try {
             if (trim($xml) === '' || !$document->loadXML($xml, LIBXML_NONET)) {
-                throw MalformedXmlException::fromLibxml(libxml_get_errors());
+                // Neuere Fassungen von libxml2 brechen bei vielen Entitäten schon das Laden ab; der Grund bleibt die Deklaration.
+                throw self::declaresDocumentType($xml, $externalDtdAllowed) ? MalformedXmlException::documentType() : MalformedXmlException::fromLibxml(libxml_get_errors());
             }
             $doctype = $document->doctype;
             if ($doctype !== null && (!$externalDtdAllowed || trim((string) $doctype->internalSubset) !== '')) {
@@ -56,5 +57,15 @@ final class XmlLoader {
         }
 
         return $document;
+    }
+
+    /** Trägt der Vorspann eine unzulässige Dokumenttypdeklaration? Begründet nur, warum das Laden scheiterte. */
+    private static function declaresDocumentType(string $xml, bool $externalDtdAllowed): bool {
+        $start = str_replace("\0", '', substr($xml, 0, 1 << 16));
+        $literal = '"[^"]*+"|\'[^\']*+\'';
+        $prolog = '(?:\s++|<\?(?:.*?\?>|.*+\z)|<!--(?:.*?-->|.*+\z))*+';
+
+        return preg_match("~^(?:\\xEF\\xBB\\xBF|\\xFF\\xFE|\\xFE\\xFF)?+$prolog<!DOCTYPE(?:[^\\[>\"']++|$literal)*+(\\[(?!\\s*+\\]))?+~s", $start, $match) === 1
+            && (!$externalDtdAllowed || isset($match[1]));
     }
 }
