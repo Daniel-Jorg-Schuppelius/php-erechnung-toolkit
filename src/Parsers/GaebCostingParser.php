@@ -17,6 +17,7 @@ use CommonToolkit\ValueObjects\Money;
 use ERechnungToolkit\Entities\Gaeb\{GaebCatalogAssignment, GaebCostElement, GaebCosting};
 use ERechnungToolkit\Enums\{GaebCostingMethod, GaebCostingType};
 use ERechnungToolkit\Exceptions\MalformedXmlException;
+use ERechnungToolkit\Helper\Gaeb\GaebFormattedText;
 use ERechnungToolkit\Helper\XmlLoader;
 use InvalidArgumentException;
 use SimpleXMLElement;
@@ -34,6 +35,9 @@ use SimpleXMLElement;
  * would be wrong to do silently.
  */
 final class GaebCostingParser {
+    /** Prices keep at most a tenth of a cent, like everywhere else in GAEB. */
+    private const MONEY_SCALE = 4;
+
     public function parse(string $xml): GaebCosting {
         try {
             $root = simplexml_import_dom(XmlLoader::load($this->stripNamespaces($xml)));
@@ -99,7 +103,7 @@ final class GaebCostingParser {
             unitPriceTo: $this->money($node, 'UPTo', $currency),
             // Unterelemente stecken im übergeordneten, nicht daneben.
             children: $this->parseElements($node, $currency),
-            remark: $this->text($node, 'Remark'),
+            remark: GaebFormattedText::read($this->findFirst($node, 'Remark')),
             catalogAssignments: $this->parseAssignments($node),
         );
     }
@@ -122,10 +126,19 @@ final class GaebCostingParser {
         return $assignments;
     }
 
+    /**
+     * Amount with the decimals the file states, at least two: `UP` takes three
+     * (`tgDecimal_13_3`), and rounding it to cents changes every total built on it.
+     */
     private function money(SimpleXMLElement $node, string $name, CurrencyCode $currency): ?Money {
         $value = $this->text($node, $name);
+        if ($value === null || !is_numeric($value)) {
+            return null;
+        }
 
-        return $value === null || !is_numeric($value) ? null : Money::of($value, $currency);
+        $decimals = strlen((string) strrchr($value, '.')) - 1;
+
+        return Money::of($value, $currency, max($currency->getDefaultFractionDigits(), min($decimals, self::MONEY_SCALE)));
     }
 
     private function text(?SimpleXMLElement $node, string $name): ?string {

@@ -101,4 +101,31 @@ class GaebCostingTest extends BaseTestCase {
         $this->assertTrue(GaebCostingType::FinalStatement->isActual());
         $this->assertFalse(GaebCostingType::Calculation->isActual());
     }
+
+    /** N6-22: Ein Einheitspreis trägt drei Nachkommastellen (`tgDecimal_13_3`); auf Cent gerundet stimmt keine Summe mehr. */
+    public function test_unit_prices_keep_their_decimals(): void {
+        $element = $this->roundTrip(new GaebCosting(name: 'KB', elements: [new GaebCostElement(
+            description: 'Beschichtung',
+            unit: 'm2',
+            number: '345',
+            quantity: '1000.000',
+            unitPrice: Money::of('0.125', CurrencyCode::Euro, 3),
+            unitPriceFrom: Money::of('1.234', CurrencyCode::Euro, 3),
+            unitPriceTo: Money::of('1234.5', CurrencyCode::Euro, 2),
+        )]))->getElements()[0];
+
+        $this->assertSame('0.125', $element->getUnitPrice()?->getAmount());
+        $this->assertSame('1.234', $element->getUnitPriceFrom()?->getAmount());
+        // Beträge in Cent bleiben, wie sie waren.
+        $this->assertSame('1234.50', $element->getUnitPriceTo()?->getAmount());
+    }
+
+    /** Die Bemerkung steht in Absatz und Span; gelesen wurde nur der Text unmittelbar darunter. */
+    public function test_remark_survives_with_its_lines(): void {
+        $element = $this->roundTrip(new GaebCosting(name: 'KB', elements: [
+            new GaebCostElement(description: 'Dach', unit: 'm2', number: '360', remark: "Annahme Flachdach\nStand Vorentwurf"),
+        ]))->getElements()[0];
+
+        $this->assertSame("Annahme Flachdach\nStand Vorentwurf", $element->getRemark());
+    }
 }
