@@ -45,7 +45,7 @@ class XmlTextOutputTest extends BaseTestCase {
             'openTRANS-Bestellung' => ['ot-order', 7],
             'openTRANS-Bestätigung' => ['ot-response', 8],
             'openTRANS-Lieferavis' => ['ot-despatch', 9],
-            'GAEB DA XML' => ['gaeb', 6],
+            'GAEB DA XML' => ['gaeb', 7],
             'IDS-Warenkorb' => ['ids', 2],
         ];
     }

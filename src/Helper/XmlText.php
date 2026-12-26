@@ -28,13 +28,18 @@ final class XmlText {
     /**
      * Ungültige Bytes werden als Windows-1252 gelesen, Zeichen außerhalb von XML 1.0
      * entfallen. Der vertikale Tabulator ist in Word ein Umbruch und trennt Wörter.
+     *
+     * Gekürzt wird erst danach: `mb_substr()` machte aus den ungültigen Bytes ab
+     * PHP 8.3 Fragezeichen.
+     *
+     * @param int|null $length Zeichen, die das Feld fasst
      */
-    public static function clean(string $value): string {
-        return StringHelper::stripInvalidXmlChars(strtr(StringHelper::repairInvalidUtf8($value), "\v\f", '  '));
+    public static function clean(string $value, ?int $length = null): string {
+        return mb_substr(StringHelper::stripInvalidXmlChars(strtr(StringHelper::repairInvalidUtf8($value), "\v\f", '  ')), 0, $length, 'UTF-8');
     }
 
     /** Als Markup, für createElement() und createElementNS(): beide lesen ihren Wert als Markup. */
-    public static function escape(string $value): string {
-        return htmlspecialchars(self::clean($value), ENT_XML1, 'UTF-8');
+    public static function escape(string $value, ?int $length = null): string {
+        return htmlspecialchars(self::clean($value, $length), ENT_XML1, 'UTF-8');
     }
 }

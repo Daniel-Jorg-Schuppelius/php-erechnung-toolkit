@@ -189,7 +189,7 @@ final class GaebDaXmlGenerator {
             $surveyInfo = $dom->createElement('QtyDetermInfo');
             $surveyInfo->appendChild($dom->createElement('MethodDescription', self::SURVEY_METHOD));
             if ($name !== '') {
-                $surveyInfo->appendChild($this->textElement($dom, 'ProjDescr', mb_substr($name, 0, 60)));
+                $surveyInfo->appendChild($this->textElement($dom, 'ProjDescr', $name, 60));
             }
             $award->appendChild($surveyInfo);
         }
@@ -261,10 +261,10 @@ final class GaebDaXmlGenerator {
         $boqInfo = $isSurvey ? $boqEl : $dom->createElement('BoQInfo');
         // Nur das Zeitvertrag-Angebot verzichtet auf den Kurznamen.
         if (!$isSurvey && $phase !== GaebPhase::FrameworkBid) {
-            $boqInfo->appendChild($this->textElement($dom, 'Name', mb_substr($name, 0, 20)));
+            $boqInfo->appendChild($this->textElement($dom, 'Name', $name, 20));
         }
         if ($phase->carriesTexts()) {
-            $boqInfo->appendChild($this->textElement($dom, 'LblBoQ', mb_substr($name, 0, 60)));
+            $boqInfo->appendChild($this->textElement($dom, 'LblBoQ', $name, 60));
             // Der Einzelauftrag datiert das Verzeichnis, auf das er sich beruft.
             if ($phase === GaebPhase::FrameworkCallOff) {
                 $boqInfo->appendChild($this->textElement($dom, 'Date', $date ?? '2026-01-01'));
@@ -995,7 +995,7 @@ final class GaebDaXmlGenerator {
         foreach ($invoice->getShares() as $share) {
             $el = $dom->createElement('InvoiceShare');
             $el->appendChild($dom->createElement('InvoiceShareType', $share->getType()->value));
-            $el->appendChild($this->textElement($dom, 'Description', mb_substr($share->getDescription(), 0, 256)));
+            $el->appendChild($this->textElement($dom, 'Description', $share->getDescription(), 256));
             // Betrag oder Prozentsatz, nie beides: Das Schema stellt sie zur
             // Wahl, weil ein Anteil auf genau eine Art definiert ist. Liegt
             // beides vor, gewinnt der Betrag - er ist der konkretere Wert.
@@ -1030,7 +1030,7 @@ final class GaebDaXmlGenerator {
         $info = $dom->createElement('OrderInfo');
         foreach (['InquiryNo' => $order?->getInquiryNo(), 'OfferNo' => $order?->getOfferNo(), 'PartNo' => $order?->getOrderNo(), 'OrderConfNo' => $order?->getOrderConfirmationNo()] as $name => $value) {
             if ($value !== null) {
-                $info->appendChild($this->textElement($dom, $name, mb_substr($value, 0, 15)));
+                $info->appendChild($this->textElement($dom, $name, $value, 15));
             }
         }
         $info->appendChild($this->textElement($dom, 'DeliveryDate', $order?->getDeliveryDate() ?? $date ?? '2026-01-01'));
@@ -1078,17 +1078,17 @@ final class GaebDaXmlGenerator {
             $el->appendChild($this->textElement($dom, 'EAN', $item->getEan()));
         }
         if ($item->getSupplierArticleNo() !== null) {
-            $el->appendChild($this->textElement($dom, 'SupplierArtNo', mb_substr($item->getSupplierArticleNo(), 0, 15)));
+            $el->appendChild($this->textElement($dom, 'SupplierArtNo', $item->getSupplierArticleNo(), 15));
         }
         if ($item->getCustomerArticleNo() !== null) {
-            $el->appendChild($this->textElement($dom, 'CustomerArtNo', mb_substr($item->getCustomerArticleNo(), 0, 15)));
+            $el->appendChild($this->textElement($dom, 'CustomerArtNo', $item->getCustomerArticleNo(), 15));
         }
         $el->appendChild($this->textElement($dom, 'CatalogArtNo', $item->getCatalogArticleNo()));
         if ($item->getQuantity() !== null) {
             $el->appendChild($dom->createElement('Qty', $this->num($item->getQuantity())));
         }
         if ($item->getUnit() !== null) {
-            $el->appendChild($this->textElement($dom, 'QU', mb_substr($item->getUnit(), 0, 4)));
+            $el->appendChild($this->textElement($dom, 'QU', $item->getUnit(), 4));
         }
         if ($item->getDescription() !== null) {
             $description = $dom->createElement('Description');
@@ -1126,9 +1126,9 @@ final class GaebDaXmlGenerator {
         $el->appendChild($dom->createElement('DP', $phase->value));
 
         $info = $dom->createElement('ECInfo');
-        $info->appendChild($this->textElement($dom, 'Name', mb_substr($costing?->getName() ?? 'Kostenermittlung', 0, 20)));
+        $info->appendChild($this->textElement($dom, 'Name', $costing?->getName() ?? 'Kostenermittlung', 20));
         if ($costing?->getLabel() !== null) {
-            $info->appendChild($this->textElement($dom, 'LblEC', mb_substr($costing->getLabel(), 0, 60)));
+            $info->appendChild($this->textElement($dom, 'LblEC', $costing->getLabel(), 60));
         }
         if ($costing?->getType() !== null) {
             $info->appendChild($dom->createElement('ECType', $costing->getType()->value));
@@ -1156,7 +1156,7 @@ final class GaebDaXmlGenerator {
         if ($element->getNumber() !== null) {
             $el->appendChild($this->textElement($dom, $fullNumbers ? 'EleNo' : 'ElePart', $element->getNumber()));
         }
-        $el->appendChild($this->textElement($dom, 'Descr', mb_substr($element->getDescription(), 0, 60)));
+        $el->appendChild($this->textElement($dom, 'Descr', $element->getDescription(), 60));
         $this->appendCatalogAssignments($dom, $el, $element->getCatalogAssignments());
         if ($element->getRemark() !== null) {
             $el->appendChild($this->htmlText($dom, 'Remark', $element->getRemark()));
@@ -1205,7 +1205,7 @@ final class GaebDaXmlGenerator {
         $el = $dom->createElement('MastAgrInfo');
         // BidUpDown ist ein Kennzeichen („Auf-/Abgebot zugelassen"), kein Satz.
         $el->appendChild($dom->createElement('BidUpDown', 'Yes'));
-        $el->appendChild($this->htmlText($dom, 'MastAgrLbl', mb_substr($framework?->getLabel() ?? 'Zeitvertrag', 0, 60)));
+        $el->appendChild($this->htmlText($dom, 'MastAgrLbl', $framework?->getLabel() ?? 'Zeitvertrag', 60));
         if ($framework?->getNumber() !== null) {
             $el->appendChild($this->textElement($dom, 'MastAgrNo', $framework->getNumber()));
         }
@@ -1243,7 +1243,7 @@ final class GaebDaXmlGenerator {
             $el->appendChild($this->htmlText($dom, 'COReas', $order->getReason()));
         }
         if ($order->getContractReference() !== null) {
-            $el->appendChild($this->textElement($dom, 'RefBoQCOInfo', mb_substr($order->getContractReference(), 0, 60)));
+            $el->appendChild($this->textElement($dom, 'RefBoQCOInfo', $order->getContractReference(), 60));
         }
         if ($order->getDate() !== null) {
             $el->appendChild($this->textElement($dom, 'CODate', $order->getDate()));
@@ -1311,7 +1311,7 @@ final class GaebDaXmlGenerator {
             $el->appendChild($description);
         }
         if ($costType->getUnit() !== null) {
-            $el->appendChild($this->textElement($dom, 'CostTypeUnit', mb_substr($costType->getUnit(), 0, 4)));
+            $el->appendChild($this->textElement($dom, 'CostTypeUnit', $costType->getUnit(), 4));
         }
         if ($costType->getMarkup() !== null) {
             $el->appendChild($dom->createElement('Markup', $this->num($costType->getMarkup())));
@@ -1336,7 +1336,7 @@ final class GaebDaXmlGenerator {
             // Ohne eigene Einheit gilt die der Kostenart - sie hier zu
             // wiederholen hieße, dieselbe Angabe zweimal zu führen.
             if ($approach->getUnit() !== null) {
-                $el->appendChild($this->textElement($dom, 'CostApproachQU', mb_substr($approach->getUnit(), 0, 4)));
+                $el->appendChild($this->textElement($dom, 'CostApproachQU', $approach->getUnit(), 4));
             }
             if ($approach->getPerformance() !== null) {
                 $el->appendChild($dom->createElement('Performance', $this->num($approach->getPerformance())));
@@ -1392,14 +1392,15 @@ final class GaebDaXmlGenerator {
         return NumberHelper::toUSFormat((float) $value, 4, trimTrailingZeros: true);
     }
 
-    private function textElement(DOMDocument $dom, string $name, string $value): DOMElement {
-        return $dom->createElement($name, XmlText::escape($value));
+    /** @param int|null $length characters the schema allows for the element */
+    private function textElement(DOMDocument $dom, string $name, string $value, ?int $length = null): DOMElement {
+        return $dom->createElement($name, XmlText::escape($value, $length));
     }
 
-    private function htmlText(DOMDocument $dom, string $name, string $value): DOMElement {
+    private function htmlText(DOMDocument $dom, string $name, string $value, ?int $length = null): DOMElement {
         $wrapper = $dom->createElement($name);
         $p = $dom->createElement('p');
-        GaebFormattedText::append($dom, $p, $value);
+        GaebFormattedText::append($dom, $p, XmlText::clean($value, $length));
         $wrapper->appendChild($p);
 
         return $wrapper;
