@@ -150,10 +150,17 @@ enum ERechnungProfile: string {
     }
 
     /**
-     * Whether the profile carries invoice lines and their period (BG-26); from BASIC on.
+     * Whether the profile carries invoice lines (BG-25); from BASIC on.
+     */
+    public function supportsLines(): bool {
+        return !in_array($this->successor(), [self::MINIMUM, self::BASIC_WL], true);
+    }
+
+    /**
+     * Whether the profile carries the period of an invoice line (BG-26); from BASIC on.
      */
     public function supportsLinePeriod(): bool {
-        return !in_array($this->successor(), [self::MINIMUM, self::BASIC_WL], true);
+        return $this->supportsLines();
     }
 
     /**
@@ -173,8 +180,10 @@ enum ERechnungProfile: string {
 
     /**
      * Whether the profile carries every element of EN 16931, among them tax point
-     * date (BT-7), project (BT-11), rounding amount (BT-114) and the accounting
-     * reference of a line (BT-133). The Factur-X schemas below EN 16931 lack them.
+     * date (BT-7), project (BT-11), rounding amount (BT-114), contacts (BG-6,
+     * BG-9), account name and BIC (BT-85, BT-86) and, per line, article numbers,
+     * description and accounting reference (BT-133, BT-154 to BT-156). The
+     * Factur-X schemas below EN 16931 lack them.
      */
     public function supportsFullModel(): bool {
         return !in_array($this->successor(), [self::MINIMUM, self::BASIC_WL, self::BASIC], true);

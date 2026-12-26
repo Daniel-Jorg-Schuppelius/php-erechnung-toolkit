@@ -12,10 +12,11 @@ declare(strict_types=1);
 
 namespace ERechnungToolkit\Builders;
 
+use Closure;
 use CommonToolkit\Enums\{CountryCode, CurrencyCode};
 use CommonToolkit\ValueObjects\Money;
 use DateTimeImmutable;
-use ERechnungToolkit\Entities\{AllowanceCharge, Document, InvoiceLine, LeitwegId, Party, PaymentTerms, Period, PostalAddress, SupportingDocument};
+use ERechnungToolkit\Entities\{AllowanceCharge, DirectDebit, Document, InvoiceLine, LeitwegId, Party, PaymentTerms, Period, PostalAddress, SupportingDocument};
 use ERechnungToolkit\Enums\{ERechnungProfile, InvoiceType, NoteSubjectCode, PaymentMeansCode, TaxCategory, UnitCode};
 use ERechnungToolkit\Helper\LineAmountCalculator;
 use ERechnungToolkit\Traits\MoneyInputTrait;
@@ -86,6 +87,8 @@ final class ERechnungDocumentBuilder {
     private ?string $projectReference = null;
     private ?PaymentMeansCode $paymentMeansCode = null;
     private ?PaymentTerms $paymentTerms = null;
+    private ?DirectDebit $directDebit = null;
+    private ?Money $prepaidAmount = null;
     private ?string $precedingInvoiceReference = null;
     private ?string $remittanceInformation = null;
     private ?string $taxExemptionReason = null;
@@ -97,7 +100,11 @@ final class ERechnungDocumentBuilder {
     /** @var InvoiceLine[] */
     private array $lines = [];
 
-    /** @var AllowanceCharge[] */
+    /**
+     * Nachlässe und Zuschläge; Kategorie, Satz und Prozentbasis stehen erst mit allen Positionen fest.
+     *
+     * @var list<array{label: string, category: ?TaxCategory, percent: ?float, create: Closure(TaxCategory, float, Money): AllowanceCharge}>
+     */
     private array $allowanceCharges = [];
 
     /** @var string[] */
@@ -448,9 +455,27 @@ final class ERechnungDocumentBuilder {
         return $this;
     }
 
-    public function withSepaDirectDebit(string $mandateReference): self {
+    /**
+     * SEPA-Lastschrift (BT-81 = 59, BG-19). XRechnung verlangt neben dem Mandat
+     * auch Gläubigerkennung und belastetes Konto (BR-DE-30, BR-DE-31); fehlen sie,
+     * warnt {@see \ERechnungToolkit\Validators\DocumentRulesValidator}.
+     *
+     * @param string $mandateReference Mandatsreferenz (BT-89)
+     * @param string|null $creditorId Gläubiger-Identifikationsnummer (BT-90)
+     * @param string|null $debitedIban IBAN des Käufers, von der eingezogen wird (BT-91)
+     */
+    public function withSepaDirectDebit(string $mandateReference, ?string $creditorId = null, ?string $debitedIban = null): self {
         $this->paymentMeansCode = PaymentMeansCode::SEPA_DIRECT_DEBIT;
         $this->paymentTerms = PaymentTerms::sepaDirectDebit($mandateReference);
+        $this->directDebit = new DirectDebit($mandateReference, $creditorId, $debitedIban);
+        return $this;
+    }
+
+    /**
+     * Vorauszahlung (BT-113), etwa angerechnete Abschläge; sie mindert den Zahlbetrag (BT-115).
+     */
+    public function withPrepaidAmount(Money|string|float $amount): self {
+        $this->prepaidAmount = $this->toMoney($amount);
         return $this;
     }
 
@@ -507,13 +532,15 @@ final class ERechnungDocumentBuilder {
      * Adds an invoice line. The unit price (BT-146) keeps its own decimals; the
      * net amount (BT-131) is quantity x price / base quantity, rounded once.
      *
+     * @param float|null $taxPercent Steuersatz (BT-152); null = der übliche der Kategorie, siehe {@see TaxCategory::rateFor()}
      * @param float|null $baseQuantity Preisbasismenge (BT-149), etwa 100 bei einem Preis je 100 Stück
+     * @throws \InvalidArgumentException wenn die Kategorie den Satz nicht zulässt
      */
     public function addLine(
         string $itemName,
         float $quantity,
         Money|string|float $unitPrice,
-        float $taxPercent = 19.0,
+        ?float $taxPercent = null,
         UnitCode|string|null $unitCode = null,
         ?TaxCategory $taxCategory = null,
         ?string $itemDescription = null,
@@ -522,6 +549,7 @@ final class ERechnungDocumentBuilder {
     ): self {
         $this->lineCounter++;
         $price = $this->toUnitPrice($unitPrice);
+        $taxCategory ??= TaxCategory::STANDARD;
         $line = new InvoiceLine(
             id: (string) $this->lineCounter,
             quantity: $quantity,
@@ -529,8 +557,8 @@ final class ERechnungDocumentBuilder {
             netAmount: LineAmountCalculator::netAmount($price, $quantity, $baseQuantity),
             itemName: $itemName,
             unitPrice: $price,
-            taxCategory: $taxCategory ?? TaxCategory::STANDARD,
-            taxPercent: $taxPercent,
+            taxCategory: $taxCategory,
+            taxPercent: $taxCategory->rateFor($taxPercent),
             itemDescription: $itemDescription,
             sellersItemId: $sellersItemId,
             baseQuantity: $baseQuantity
@@ -571,6 +599,9 @@ final class ERechnungDocumentBuilder {
     }
 
     // === Allowances and Charges ===
+    //
+    // Ohne Angabe gelten Kategorie und Satz der Positionen; {@see build()} löst sie
+    // auf und lehnt ab, was sich nicht eindeutig zuordnen lässt.
 
     /**
      * Adds a document-level discount.
@@ -578,50 +609,103 @@ final class ERechnungDocumentBuilder {
     public function addDiscount(
         Money|string|float $amount,
         string $reason = 'Rabatt',
-        float $taxPercent = 19.0
+        ?float $taxPercent = null,
+        ?TaxCategory $taxCategory = null
     ): self {
-        $this->allowanceCharges[] = AllowanceCharge::discount($this->toMoney($amount), $reason, null, TaxCategory::STANDARD, $taxPercent);
-        return $this;
+        $money = $this->toMoney($amount);
+        return $this->addAllowanceCharge(
+            "Nachlass \"{$reason}\"",
+            $taxCategory,
+            $taxPercent,
+            static fn (TaxCategory $category, float $percent): AllowanceCharge => AllowanceCharge::discount($money, $reason, null, $category, $percent)
+        );
     }
 
     /**
-     * Adds a percentage-based discount.
+     * Adds a percentage-based discount on the sum of all lines, also of those added later.
      */
     public function addPercentageDiscount(
         float $percentage,
         string $reason = 'Rabatt',
-        float $taxPercent = 19.0
+        ?float $taxPercent = null,
+        ?TaxCategory $taxCategory = null
     ): self {
-        // Calculate base amount from lines
-        $baseAmount = Money::sum(
-            array_map(fn (InvoiceLine $line): Money => $line->getNetAmount(), $this->lines),
-            $this->currency
+        return $this->addAllowanceCharge(
+            "Nachlass \"{$reason}\"",
+            $taxCategory,
+            $taxPercent,
+            static fn (TaxCategory $category, float $percent, Money $lineTotal): AllowanceCharge => AllowanceCharge::percentageDiscount($lineTotal, $percentage, $reason, null, $category, $percent)
         );
-        $this->allowanceCharges[] = AllowanceCharge::percentageDiscount(
-            $baseAmount,
-            $percentage,
-            $reason,
-            null,
-            TaxCategory::STANDARD,
-            $taxPercent
-        );
-        return $this;
     }
 
     /**
      * Adds shipping/freight charges.
      */
-    public function addShipping(Money|string|float $amount, float $taxPercent = 19.0): self {
-        $this->allowanceCharges[] = AllowanceCharge::shipping($this->toMoney($amount), TaxCategory::STANDARD, $taxPercent);
-        return $this;
+    public function addShipping(Money|string|float $amount, ?float $taxPercent = null, ?TaxCategory $taxCategory = null): self {
+        $money = $this->toMoney($amount);
+        return $this->addAllowanceCharge(
+            'Versandkosten',
+            $taxCategory,
+            $taxPercent,
+            static fn (TaxCategory $category, float $percent): AllowanceCharge => AllowanceCharge::shipping($money, $category, $percent)
+        );
     }
 
     /**
      * Adds packing charges.
      */
-    public function addPacking(Money|string|float $amount, float $taxPercent = 19.0): self {
-        $this->allowanceCharges[] = AllowanceCharge::packing($this->toMoney($amount), TaxCategory::STANDARD, $taxPercent);
+    public function addPacking(Money|string|float $amount, ?float $taxPercent = null, ?TaxCategory $taxCategory = null): self {
+        $money = $this->toMoney($amount);
+        return $this->addAllowanceCharge(
+            'Verpackungskosten',
+            $taxCategory,
+            $taxPercent,
+            static fn (TaxCategory $category, float $percent): AllowanceCharge => AllowanceCharge::packing($money, $category, $percent)
+        );
+    }
+
+    /**
+     * @param Closure(TaxCategory, float, Money): AllowanceCharge $create
+     */
+    private function addAllowanceCharge(string $label, ?TaxCategory $category, ?float $percent, Closure $create): self {
+        $this->allowanceCharges[] = ['label' => $label, 'category' => $category, 'percent' => $percent, 'create' => $create];
         return $this;
+    }
+
+    /**
+     * Steuerkategorie und Satz eines Nachlasses oder Zuschlags: was dazu
+     * angegeben ist, sonst das der Positionen. Tragen sie Verschiedenes, gilt der
+     * Regelsatz, wenn er vorkommt.
+     *
+     * @return array{TaxCategory, float}
+     * @throws \InvalidArgumentException wenn die Zuordnung nicht eindeutig ist
+     */
+    private function resolveTax(string $label, ?TaxCategory $category, ?float $percent): array {
+        $candidates = [];
+        foreach ($this->lines as $line) {
+            $lineCategory = TaxCategory::tryFrom($line->getTaxCategoryCode());
+            if ($lineCategory === null || ($category !== null && $lineCategory !== $category)) {
+                continue;
+            }
+            $linePercent = $lineCategory->hasRate() ? $line->getTaxPercent() : 0.0;
+            if ($percent === null || $linePercent === $percent) {
+                $candidates["{$lineCategory->value}_{$linePercent}"] = [$lineCategory, $linePercent];
+            }
+        }
+
+        if (count($candidates) === 1) {
+            return reset($candidates);
+        }
+        if ($candidates === [] && ($category !== null || $percent !== 0.0)) {
+            $category ??= TaxCategory::STANDARD;
+
+            return [$category, $category->rateFor($percent)];
+        }
+
+        $standard = TaxCategory::STANDARD;
+
+        return $candidates["{$standard->value}_{$standard->defaultRate()}"]
+            ?? self::logErrorAndThrow(\InvalidArgumentException::class, "{$label}: Steuerkategorie und Satz ergeben sich nicht eindeutig aus den Positionen und müssen angegeben werden");
     }
 
     // === Notes ===
@@ -646,7 +730,8 @@ final class ERechnungDocumentBuilder {
     /**
      * Builds the E-Rechnung document.
      *
-     * @throws \InvalidArgumentException If required fields are missing.
+     * @throws \InvalidArgumentException If required fields are missing or the tax
+     *     category of an allowance or charge is ambiguous.
      */
     public function build(): Document {
         // Validate required fields
@@ -725,9 +810,15 @@ final class ERechnungDocumentBuilder {
         }
 
         // Add allowances/charges
-        foreach ($this->allowanceCharges as $ac) {
-            $document->addAllowanceCharge($ac);
+        $lineTotal = Money::sum(array_map(fn (InvoiceLine $line): Money => $line->getNetAmount(), $this->lines), $this->currency);
+        foreach ($this->allowanceCharges as $pending) {
+            [$category, $percent] = $this->resolveTax($pending['label'], $pending['category'], $pending['percent']);
+            $document->addAllowanceCharge($pending['create']($category, $percent, $lineTotal));
         }
+        if ($this->prepaidAmount !== null) {
+            $document->setPrepaidAmount($this->prepaidAmount);
+        }
+        $document->setDirectDebit($this->directDebit);
 
         // Add notes
         foreach ($this->notes as $note) {

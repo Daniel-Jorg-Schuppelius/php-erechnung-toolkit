@@ -90,7 +90,7 @@ final class ZugferdPdfParser {
      */
     public function isZugferdPdf(string $pdfPath): bool {
         if (!$this->isAvailable()) {
-            return $this->logErrorAndReturn(false, 'ZUGFeRD PDF parsing requires dschuppelius/php-pdf-toolkit');
+            return $this->logErrorAndReturn(false, 'ZUGFeRD PDF parsing requires daniel-jorg-schuppelius/php-pdf-toolkit');
         }
 
         $reader = $this->getReader();
@@ -122,7 +122,7 @@ final class ZugferdPdfParser {
      */
     public function extractXml(string $pdfPath): ?string {
         if (!$this->isAvailable()) {
-            return $this->logErrorAndReturn(null, 'ZUGFeRD PDF parsing requires dschuppelius/php-pdf-toolkit. Install with: composer require dschuppelius/php-pdf-toolkit');
+            return $this->logErrorAndReturn(null, 'ZUGFeRD PDF parsing requires daniel-jorg-schuppelius/php-pdf-toolkit. Install with: composer require daniel-jorg-schuppelius/php-pdf-toolkit');
         }
 
         $reader = $this->getReader();
@@ -167,7 +167,7 @@ final class ZugferdPdfParser {
             return $this->logErrorAndReturn(null, 'Empty PDF content');
         }
         if (!$this->isAvailable()) {
-            return $this->logErrorAndReturn(null, 'ZUGFeRD PDF parsing requires dschuppelius/php-pdf-toolkit. Install with: composer require dschuppelius/php-pdf-toolkit');
+            return $this->logErrorAndReturn(null, 'ZUGFeRD PDF parsing requires daniel-jorg-schuppelius/php-pdf-toolkit. Install with: composer require daniel-jorg-schuppelius/php-pdf-toolkit');
         }
 
         return File::withTemp($pdfContent, fn (string $path): ?string => $this->extractXml($path), 'zugferd_', 'pdf');

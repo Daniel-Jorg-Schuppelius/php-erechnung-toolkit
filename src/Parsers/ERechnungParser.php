@@ -421,6 +421,8 @@ final class ERechnungParser {
         // ZUGFeRD 1.0 führt Referenzen und Zeiträume anders; gelesen wird nur CII D16B.
         if (!$this->isZugferd1) {
             $this->readCiiReferences($document, $agreement, $settlement);
+        } else {
+            $this->noticeUnreadZugferd1Fields($transaction, $agreement, $settlement);
         }
 
         // Dokument-Rabatte/-Zuschläge (BG-20/BG-21).
@@ -449,6 +451,20 @@ final class ERechnungParser {
         $document->setMonetaryTotal($this->parseCiiMonetaryTotal("{$settlement}/{$p['summation']}", $currency));
 
         return $document;
+    }
+
+    /** ZUGFeRD 1.0: Angaben, die im Beleg stehen, aber nicht gelesen werden. */
+    private function noticeUnreadZugferd1Fields(string $transaction, string $agreement, string $settlement): void {
+        $line = "{$transaction}/ram:IncludedSupplyChainTradeLineItem";
+        $unread = [
+            'Unterlagen und Objektkennungen (ram:AdditionalReferencedDocument)' => "{$agreement}/ram:AdditionalReferencedDocument | {$line}//ram:AdditionalReferencedDocument",
+            'Zeiträume (ram:BillingSpecifiedPeriod)' => "{$settlement}/ram:BillingSpecifiedPeriod | {$line}//ram:BillingSpecifiedPeriod",
+        ];
+        foreach ($unread as $field => $xpath) {
+            if ($this->firstNode($xpath) !== null) {
+                $this->notices[] = "ZUGFeRD 1.0: {$field} werden nicht gelesen.";
+            }
+        }
     }
 
     // === UBL Parser Helpers ===
@@ -610,6 +626,7 @@ final class ERechnungParser {
 
     private function parseUblAllowanceCharge(DOMElement $node, CurrencyCode $currency): AllowanceCharge {
         $reasonCode = $this->getNodeValue($node, 'cbc:AllowanceChargeReasonCode');
+        $reason = $this->getNodeValue($node, 'cbc:AllowanceChargeReason');
 
         $taxCategoryCode = null;
         $taxPercent = null;
@@ -623,13 +640,23 @@ final class ERechnungParser {
         return new AllowanceCharge(
             chargeIndicator: $this->isCharge($this->getNodeValue($node, 'cbc:ChargeIndicator')),
             amount: $this->readAmount($this->getNodeValue($node, 'cbc:Amount'), $currency, 'Rabatt oder Zuschlag: cbc:Amount'),
-            reasonCode: $reasonCode ? AllowanceChargeReasonCode::tryFrom($reasonCode) : null,
-            reason: $this->getNodeValue($node, 'cbc:AllowanceChargeReason'),
+            reasonCode: $this->reasonCode($reasonCode, $reason),
+            reason: $reason,
             baseAmount: $this->readAmountOrNull($this->getNodeValue($node, 'cbc:BaseAmount'), $currency, 'Rabatt oder Zuschlag: cbc:BaseAmount'),
             percentage: $this->readPercentOrNull($this->getNodeValue($node, 'cbc:MultiplierFactorNumeric'), 'Rabatt oder Zuschlag'),
             taxCategory: $this->taxCategory($taxCategoryCode, 'Rabatt oder Zuschlag'),
             taxPercent: $this->readPercentOrNull($taxPercent, 'Rabatt oder Zuschlag')
         );
+    }
+
+    /** Grund eines Rabatts oder Zuschlags (BT-98, BT-105); mit einem unbekannten Code ohne Text ginge er verloren. */
+    private function reasonCode(?string $code, ?string $reason): ?AllowanceChargeReasonCode {
+        $known = AllowanceChargeReasonCode::tryFrom(trim((string) $code));
+        if ($known === null && trim((string) $code) !== '' && trim((string) $reason) === '') {
+            $this->notices[] = 'Rabatt oder Zuschlag: Grund steht nur als unbekannter Code da, nicht übernommen.';
+        }
+
+        return $known;
     }
 
     private function parseUblLine(DOMElement $node, CurrencyCode $currency): InvoiceLine {
@@ -686,14 +713,23 @@ final class ERechnungParser {
         return $line;
     }
 
+    /**
+     * Steuersumme (BT-110) mit Aufschlüsselung (BG-23). Ein zweites cac:TaxTotal
+     * trägt die Steuer in Buchwährung (BT-111); die Reihenfolge ist frei.
+     */
     private function parseUblTaxTotal(string $xpath, CurrencyCode $currency): ?TaxTotal {
-        if ($this->firstNode($xpath) === null) {
+        $total = $this->firstNode("{$xpath}[cbc:TaxAmount/@currencyID='{$currency->value}']")
+            ?? $this->firstNode("{$xpath}[cac:TaxSubtotal]")
+            ?? $this->firstNode("{$xpath}[not(cbc:TaxAmount/@currencyID)]");
+        $stated = $total !== null ? $this->firstNode('cbc:TaxAmount', $total) : null;
+        $this->noticeForeignTaxAmount("{$xpath}/cbc:TaxAmount", $stated, $currency);
+        if ($total === null) {
             return null;
         }
-        $totalAmount = $this->readAmount($this->getUblValue("{$xpath}/cbc:TaxAmount"), $currency, 'cbc:TaxAmount');
+        $totalAmount = $this->readAmount($stated?->textContent, $currency, 'cbc:TaxAmount');
 
         $subtotals = [];
-        foreach ($this->nodes("{$xpath}/cac:TaxSubtotal") as $subNode) {
+        foreach ($this->nodes('cac:TaxSubtotal', $total) as $subNode) {
             if (!$subNode instanceof DOMElement) {
                 continue;
             }
@@ -712,11 +748,35 @@ final class ERechnungParser {
             );
         }
 
-        if (empty($subtotals) && $totalAmount->isZero()) {
-            return null;
+        return $this->taxTotal($totalAmount, $subtotals, $currency, 'cbc:TaxAmount');
+    }
+
+    /** Die Steuer in Buchwährung (BT-111) hat im Beleg keinen Platz; sie darf nicht als Rechnungssteuer gelten. */
+    private function noticeForeignTaxAmount(string $xpath, ?DOMNode $chosen, CurrencyCode $currency): void {
+        foreach ($this->nodes("{$xpath}[@currencyID != '{$currency->value}']") as $amount) {
+            $this->notices[] = $chosen !== null && $amount->isSameNode($chosen)
+                ? "Steuersumme nennt eine andere Währung als der Beleg, Betrag als {$currency->value} gelesen."
+                : 'Steuerbetrag in einer anderen Währung als der Beleg (BT-111) nicht übernommen.';
+        }
+    }
+
+    /**
+     * Es gilt die ausgewiesene Steuersumme; weicht die Aufschlüsselung ab, sagt es ein Hinweis (BR-CO-14).
+     *
+     * @param TaxSubtotal[] $subtotals
+     */
+    private function taxTotal(?Money $amount, array $subtotals, CurrencyCode $currency, string $field): ?TaxTotal {
+        if ($subtotals === []) {
+            return $amount === null || $amount->isZero() ? null : new TaxTotal($amount);
         }
 
-        return new TaxTotal($totalAmount, $subtotals);
+        $breakdown = TaxTotal::fromSubtotals($subtotals, $currency);
+        if ($amount === null || $amount->equals($breakdown->getTaxAmount())) {
+            return $breakdown;
+        }
+        $this->notices[] = "Steuersumme ({$field}) weicht von der Steueraufschlüsselung ab, ausgewiesene Summe übernommen.";
+
+        return new TaxTotal($amount, $subtotals);
     }
 
     private function parseUblMonetaryTotal(string $xpath, CurrencyCode $currency): MonetaryTotal {
@@ -943,14 +1003,15 @@ final class ERechnungParser {
      */
     private function parseCiiAllowanceCharge(DOMElement $node, CurrencyCode $currency): AllowanceCharge {
         $reasonCode = $this->getNodeValue($node, 'ram:ReasonCode');
+        $reason = $this->getNodeValue($node, 'ram:Reason');
         $taxCategoryCode = $this->getNodeValue($node, 'ram:CategoryTradeTax/ram:CategoryCode');
         $taxPercent = $this->getNodeValue($node, "ram:CategoryTradeTax/{$this->cii['percent']}");
 
         return new AllowanceCharge(
             chargeIndicator: $this->isCharge($this->getNodeValue($node, 'ram:ChargeIndicator/udt:Indicator')),
             amount: $this->readAmount($this->getNodeValue($node, 'ram:ActualAmount'), $currency, 'Rabatt oder Zuschlag: ram:ActualAmount'),
-            reasonCode: $reasonCode ? AllowanceChargeReasonCode::tryFrom($reasonCode) : null,
-            reason: $this->getNodeValue($node, 'ram:Reason'),
+            reasonCode: $this->reasonCode($reasonCode, $reason),
+            reason: $reason,
             baseAmount: $this->readAmountOrNull($this->getNodeValue($node, 'ram:BasisAmount'), $currency, 'Rabatt oder Zuschlag: ram:BasisAmount'),
             percentage: $this->readPercentOrNull($this->getNodeValue($node, 'ram:CalculationPercent'), 'Rabatt oder Zuschlag'),
             taxCategory: $this->taxCategory($taxCategoryCode, 'Rabatt oder Zuschlag'),
@@ -958,6 +1019,10 @@ final class ERechnungParser {
         );
     }
 
+    /**
+     * Steuersumme (BT-110) aus der Kopfsumme mit Aufschlüsselung (BG-23). MINIMUM
+     * kennt nur die Summe; eine zweite trägt die Steuer in Buchwährung (BT-111).
+     */
     private function parseCiiTaxTotal(string $xpath, CurrencyCode $currency): ?TaxTotal {
         $subtotals = [];
 
@@ -980,11 +1045,12 @@ final class ERechnungParser {
             );
         }
 
-        if (empty($subtotals)) {
-            return null;
-        }
+        $totals = "{$xpath}/{$this->cii['summation']}/ram:TaxTotalAmount";
+        $total = $this->firstNode("{$totals}[@currencyID='{$currency->value}']") ?? $this->firstNode("{$totals}[not(@currencyID)]");
+        $this->noticeForeignTaxAmount($totals, $total, $currency);
+        $amount = $total !== null ? $this->readAmountOrNull($total->textContent, $currency, 'ram:TaxTotalAmount') : null;
 
-        return TaxTotal::fromSubtotals($subtotals, $currency);
+        return $this->taxTotal($amount, $subtotals, $currency, 'ram:TaxTotalAmount');
     }
 
     private function parseCiiMonetaryTotal(string $xpath, CurrencyCode $currency): MonetaryTotal {

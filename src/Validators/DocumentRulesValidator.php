@@ -14,24 +14,38 @@ namespace ERechnungToolkit\Validators;
 
 use CommonToolkit\Helper\FileSystem\File;
 use ERechnungToolkit\Entities\{Document, LeitwegId, Period, SupportingDocument};
-use ERechnungToolkit\Enums\{AttachmentMimeCode, ERechnungProfile, ValidationSeverity};
+use ERechnungToolkit\Enums\{AttachmentMimeCode, ERechnungProfile, PaymentMeansCode, TaxCategory, ValidationSeverity};
 use InvalidArgumentException;
 
 /**
  * Prüft rechnungsbegründende Unterlagen (BG-24), Zeiträume (BG-14, BG-26) und
  * Objektkennungen (BT-18, BT-128) am Datenmodell, bevor XML entsteht, dazu die
- * Leitweg-ID eines Käufers mit Schema 0204 (BT-49, BT-10).
+ * Leitweg-ID eines Käufers mit Schema 0204 (BT-49, BT-10), Steuerkategorie gegen
+ * Satz und die Angaben zur Lastschrift (BG-19).
  *
  * Codes folgen dem KoSIT-Regelwerk (BR-52, BR-CL-24, BR-DE-22, BR-29, BR-30,
  * BR-CO-19, BR-CO-20, PEPPOL-EN16931-R110/R111); TK-* sind Prüfungen des
  * Toolkits. BR-DE-22 vergleicht ohne Rücksicht auf Groß-/Kleinschreibung, wie
  * es der Regeltext verlangt — der KoSIT-Validator vergleicht exakt. Die
  * Leitweg-ID prüft der KoSIT-Validator gar nicht; TK-LEITWEG-ID ist daher eine Warnung.
+ * Steuersatz und Lastschrift sind ebenfalls Warnungen: Hier laufen auch fremde
+ * Rechnungen durch, die nur um Unterlagen ergänzt werden. Über den fertigen Beleg
+ * entscheidet der KoSIT-Validator, dort sind es Fehler.
  */
 final class DocumentRulesValidator {
     public const SCENARIO = 'EN 16931 Unterlagen, Zeiträume und Objektkennungen (Toolkit)';
 
     private const MAX_FILENAME_LENGTH = 255;
+
+    /** Regelgruppe je Steuerkategorie; ihre Regeln 05, 06 und 07 gelten Position, Nachlass und Zuschlag. */
+    private const TAX_RULE_GROUPS = [
+        'S' => 'BR-S',
+        'Z' => 'BR-Z',
+        'E' => 'BR-E',
+        'AE' => 'BR-AE',
+        'K' => 'BR-IC',
+        'G' => 'BR-G',
+    ];
 
     public function validate(Document $document): ValidationResult {
         return $this->result([
@@ -39,7 +53,17 @@ final class DocumentRulesValidator {
             ...$this->checkSupportingDocuments($document->getSupportingDocuments(), $document->getProfile()),
             ...$this->checkPeriods($document),
             ...$this->checkLeitwegId($document),
+            ...$this->checkTaxRates($document),
+            ...$this->checkDirectDebit($document),
         ]);
+    }
+
+    /**
+     * Nur Steuersätze je Kategorie (BR-S-05 bis BR-G-07) und Lastschrift
+     * (BR-DE-25, BR-DE-30, BR-DE-31).
+     */
+    public function validateTaxAndPayment(Document $document): ValidationResult {
+        return $this->result([...$this->checkTaxRates($document), ...$this->checkDirectDebit($document)]);
     }
 
     /**
@@ -67,6 +91,10 @@ final class DocumentRulesValidator {
     private function checkProfile(Document $document): array {
         $profile = $document->getProfile();
         $messages = [];
+
+        if (!$profile->supportsLines() && $document->getLines() !== []) {
+            $messages[] = $this->warning('TK-LINE-PROFILE', "Das Profil {$profile->label()} kennt keine Positionen (BG-25); sie entfallen in der XML.");
+        }
 
         $hasLineObjects = array_filter($document->getLines(), static fn ($line): bool => $line->getObjectIdentifier() !== null) !== [];
         if (!$profile->supportsReferencedDocuments()
@@ -253,6 +281,85 @@ final class DocumentRulesValidator {
             } catch (InvalidArgumentException $e) {
                 $messages[] = $this->warning('TK-LEITWEG-ID', 'Keine gültige Leitweg-ID (' . implode(', ', $terms) . '): ' . $e->getMessage());
             }
+        }
+
+        return $messages;
+    }
+
+    /**
+     * @return list<ValidationMessage>
+     */
+    private function checkTaxRates(Document $document): array {
+        $messages = [];
+        foreach ($document->getLines() as $line) {
+            $messages[] = $this->checkTaxRate('05', "Position {$line->getId()}", $line->getTaxCategoryCode(), $line->getTaxPercent());
+        }
+        foreach ($document->getAllowanceCharges() as $allowanceCharge) {
+            $messages[] = $this->checkTaxRate(
+                $allowanceCharge->isCharge() ? '07' : '06',
+                ($allowanceCharge->isCharge() ? 'Zuschlag' : 'Nachlass') . " \"{$allowanceCharge->getReason()}\"",
+                $allowanceCharge->getTaxCategoryCode(),
+                $allowanceCharge->getTaxPercent()
+            );
+        }
+
+        return array_values(array_filter($messages));
+    }
+
+    private function checkTaxRate(string $rule, string $label, ?string $category, ?float $percent): ?ValidationMessage {
+        $group = self::TAX_RULE_GROUPS[$category ?? ''] ?? null;
+        if ($group === null) {
+            return null;
+        }
+
+        if ($category === TaxCategory::STANDARD->value) {
+            return $percent !== null && $percent > 0.0
+                ? null
+                : $this->warning("{$group}-{$rule}", "{$label}: Steuerkategorie S verlangt einen Satz über 0.");
+        }
+
+        return $percent === null || $percent === 0.0
+            ? null
+            : $this->warning("{$group}-{$rule}", "{$label}: Steuerkategorie {$category} verlangt den Satz 0, angegeben sind {$percent} %.");
+    }
+
+    /**
+     * SEPA-Lastschrift (BT-81 = 59) einer XRechnung: Sie verlangt Mandat (BT-89),
+     * Gläubigerkennung (BT-90) und belastetes Konto (BT-91) statt eines
+     * Überweisungskontos.
+     *
+     * @return list<ValidationMessage>
+     */
+    private function checkDirectDebit(Document $document): array {
+        if (!$document->getProfile()->isXRechnung()) {
+            return [];
+        }
+
+        $directDebit = $document->getDirectDebit();
+        $mandate = $directDebit?->getMandateReference() ?? $document->getPaymentTerms()?->getMandateReference();
+        $debitedIban = $directDebit?->getDebitedIban();
+        $hasDirectDebit = $mandate !== null || $debitedIban !== null;
+        $code = PaymentMeansCode::SEPA_DIRECT_DEBIT->value;
+        $messages = [];
+
+        $instructions = $document->getPaymentInstructions();
+        $isSepaDebit = $instructions === []
+            ? $document->getPaymentMeansCode()?->value === $code
+            : array_filter($instructions, static fn ($instruction): bool => $instruction->getTypeCode() === $code) !== [];
+        if ($isSepaDebit && !$hasDirectDebit) {
+            $messages[] = $this->warning('BR-DE-25-a', 'Die Zahlungsart 59 (SEPA-Lastschrift) verlangt die Angaben zur Lastschrift (BG-19).');
+        }
+        foreach ($instructions as $instruction) {
+            if ($instruction->getTypeCode() === $code && $instruction->getIban() !== null) {
+                $messages[] = $this->warning('BR-DE-25-b', 'Die Zahlungsart 59 (SEPA-Lastschrift) lässt kein Überweisungskonto (BG-17) zu.');
+            }
+        }
+
+        if ($hasDirectDebit && $directDebit?->getCreditorId() === null) {
+            $messages[] = $this->warning('BR-DE-30', 'Zur Lastschrift (BG-19) fehlt die Gläubiger-Identifikationsnummer (BT-90).');
+        }
+        if ($hasDirectDebit && $debitedIban === null) {
+            $messages[] = $this->warning('BR-DE-31', 'Zur Lastschrift (BG-19) fehlt die IBAN des belasteten Kontos (BT-91).');
         }
 
         return $messages;

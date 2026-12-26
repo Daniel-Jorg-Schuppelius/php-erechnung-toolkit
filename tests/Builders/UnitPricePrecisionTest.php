@@ -160,7 +160,7 @@ class UnitPricePrecisionTest extends BaseTestCase {
             '1234567.12345' => ['12345671235', '2', 100.0],
         ];
         foreach ($expected as $price => [$field, $unit, $base]) {
-            $ugl = (new UglGenerator)->generateOrder($this->order(1000.0, (string) $price, null));
+            $ugl = (new UglGenerator)->generateOrder($this->order(1.0, (string) $price, null));
             $poa = explode("\r\n", $ugl)[1];
             $this->assertSame($field, substr($poa, 129, 11), "Preis {$price}");
             $this->assertSame($unit, substr($poa, 140, 1), "Preiseinheit zu {$price}");

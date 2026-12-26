@@ -14,14 +14,25 @@ namespace ERechnungToolkit\Entities;
 
 use CommonToolkit\Enums\CurrencyCode;
 use CommonToolkit\ValueObjects\Money;
+use ERechnungToolkit\Helper\LineAmountCalculator;
+use InvalidArgumentException;
 
 /**
  * Monetary Total for E-Rechnung (EN 16931).
  *
  * Represents the monetary totals of the invoice. Alle Beträge sind {@see Money};
  * die Belegwährung ergibt sich aus dem Zahlbetrag — kein getrenntes Feld mehr.
+ * Sie tragen höchstens die Nachkommastellen der Währung (BR-DEC-09 bis BR-DEC-18).
  */
 final class MonetaryTotal {
+    private readonly Money $lineExtensionAmount;
+
+    private readonly Money $taxExclusiveAmount;
+
+    private readonly Money $taxInclusiveAmount;
+
+    private readonly Money $payableAmount;
+
     private readonly Money $allowanceTotalAmount;
 
     private readonly Money $chargeTotalAmount;
@@ -30,21 +41,28 @@ final class MonetaryTotal {
 
     private readonly Money $payableRoundingAmount;
 
+    /**
+     * @throws InvalidArgumentException wenn ein Betrag feiner ist als die Währung
+     */
     public function __construct(
-        private Money $lineExtensionAmount,
-        private Money $taxExclusiveAmount,
-        private Money $taxInclusiveAmount,
-        private Money $payableAmount,
+        Money $lineExtensionAmount,
+        Money $taxExclusiveAmount,
+        Money $taxInclusiveAmount,
+        Money $payableAmount,
         ?Money $allowanceTotalAmount = null,
         ?Money $chargeTotalAmount = null,
         ?Money $prepaidAmount = null,
         ?Money $payableRoundingAmount = null
     ) {
         $zero = Money::zero($payableAmount->getCurrency());
-        $this->allowanceTotalAmount = $allowanceTotalAmount ?? $zero;
-        $this->chargeTotalAmount = $chargeTotalAmount ?? $zero;
-        $this->prepaidAmount = $prepaidAmount ?? $zero;
-        $this->payableRoundingAmount = $payableRoundingAmount ?? $zero;
+        $this->lineExtensionAmount = LineAmountCalculator::total($lineExtensionAmount, 'Positionssumme (BT-106)');
+        $this->taxExclusiveAmount = LineAmountCalculator::total($taxExclusiveAmount, 'Nettobetrag (BT-109)');
+        $this->taxInclusiveAmount = LineAmountCalculator::total($taxInclusiveAmount, 'Bruttobetrag (BT-112)');
+        $this->payableAmount = LineAmountCalculator::total($payableAmount, 'Zahlbetrag (BT-115)');
+        $this->allowanceTotalAmount = LineAmountCalculator::total($allowanceTotalAmount ?? $zero, 'Summe der Nachlässe (BT-107)');
+        $this->chargeTotalAmount = LineAmountCalculator::total($chargeTotalAmount ?? $zero, 'Summe der Zuschläge (BT-108)');
+        $this->prepaidAmount = LineAmountCalculator::total($prepaidAmount ?? $zero, 'Vorauszahlung (BT-113)');
+        $this->payableRoundingAmount = LineAmountCalculator::total($payableRoundingAmount ?? $zero, 'Rundungsbetrag (BT-114)');
     }
 
     /**
@@ -126,15 +144,19 @@ final class MonetaryTotal {
      *
      * @param InvoiceLine[] $lines
      * @param AllowanceCharge[] $allowanceCharges
+     * @param Money|null $prepaidAmount Vorauszahlung (BT-113), mindert den Zahlbetrag (BT-115)
+     * @param Money|null $payableRoundingAmount Rundungsbetrag (BT-114), erhöht den Zahlbetrag
      */
     public static function calculate(
         array $lines,
         array $allowanceCharges,
         TaxTotal $taxTotal,
         CurrencyCode $currency,
-        ?Money $prepaidAmount = null
+        ?Money $prepaidAmount = null,
+        ?Money $payableRoundingAmount = null
     ): self {
         $prepaidAmount ??= Money::zero($currency);
+        $payableRoundingAmount ??= Money::zero($currency);
 
         // Sum of line net amounts
         $lineExtensionAmount = Money::sum(
@@ -170,18 +192,20 @@ final class MonetaryTotal {
             lineExtensionAmount: $lineExtensionAmount,
             taxExclusiveAmount: $taxExclusiveAmount,
             taxInclusiveAmount: $taxInclusiveAmount,
-            payableAmount: $taxInclusiveAmount->minus($prepaidAmount),
+            payableAmount: $taxInclusiveAmount->minus($prepaidAmount)->plus($payableRoundingAmount),
             allowanceTotalAmount: $allowanceTotalAmount,
             chargeTotalAmount: $chargeTotalAmount,
-            prepaidAmount: $prepaidAmount
+            prepaidAmount: $prepaidAmount,
+            payableRoundingAmount: $payableRoundingAmount
         );
     }
 
     /**
-     * Creates a simple monetary total.
+     * Creates a simple monetary total. Net and tax are rounded to the currency before they are added.
      */
     public static function simple(Money $netAmount, Money $taxAmount): self {
-        $grossAmount = $netAmount->plus($taxAmount);
+        $netAmount = LineAmountCalculator::amount($netAmount);
+        $grossAmount = $netAmount->plus(LineAmountCalculator::amount($taxAmount));
 
         return new self(
             lineExtensionAmount: $netAmount,

@@ -12,6 +12,7 @@ declare(strict_types=1);
 
 namespace Tests\Enums;
 
+use CommonToolkit\Helper\FileSystem\File;
 use ERechnungToolkit\Enums\{AllowanceChargeReasonCode, ERechnungProfile, InvoiceType, NoteSubjectCode, PaymentMeansCode, TaxCategory, UnitCode};
 use Tests\Contracts\BaseTestCase;
 
@@ -233,6 +234,34 @@ class ERechnungEnumsTest extends BaseTestCase {
         $this->assertEquals('FC', AllowanceChargeReasonCode::FREIGHT->value);
         $this->assertEquals('PC', AllowanceChargeReasonCode::PACKING->value);
         $this->assertEquals('INS', AllowanceChargeReasonCode::INSURANCE->value);
+    }
+
+    /** Jeder ausgegebene Grund muss in der Codeliste des mitgelieferten Schematrons stehen (BR-CL-19, BR-CL-20). */
+    public function test_allowance_charge_reason_codes_belong_to_the_official_code_lists(): void {
+        $schematron = File::read(__DIR__ . '/../../data/kosit/resources/ubl/2.1/xsl/EN16931-UBL-validation.xsl');
+        $codes = static fn (string $pattern): array => preg_match($pattern, $schematron, $match) === 1 ? explode(' ', trim($match[0], "' ")) : [];
+        $allowances = $codes("/' 41 42 [\\d ]+ '/");
+        $charges = $codes("/' AA AAA [A-Z\\d ]+ '/");
+
+        $textOnly = [];
+        foreach (AllowanceChargeReasonCode::cases() as $case) {
+            if ($case->code() === null) {
+                $textOnly[] = $case;
+                $this->assertNotContains($case->value, $charges, "{$case->name} hat einen Code");
+                continue;
+            }
+            $this->assertContains($case->code(), $case->isAllowance() ? $allowances : $charges, $case->name);
+        }
+        $this->assertSame([AllowanceChargeReasonCode::INSURANCE, AllowanceChargeReasonCode::CUSTOMS], $textOnly);
+    }
+
+    /** Bedeutung nach UNTDID 7161: AAA ist Telekommunikation, ABL zusätzliche Verpackung, ADR "Sonstiges". */
+    public function test_allowance_charge_reason_codes_carry_the_meaning_of_the_code_list(): void {
+        $this->assertSame('AA', AllowanceChargeReasonCode::ADVERTISING->code());
+        $this->assertSame('ADT', AllowanceChargeReasonCode::PICKUP->code());
+        $this->assertSame('AEV', AllowanceChargeReasonCode::ENVIRONMENTAL->code());
+        $this->assertSame('TAC', AllowanceChargeReasonCode::TESTING->code());
+        $this->assertSame([], array_intersect(['AAA', 'ABL', 'ADR'], array_column(AllowanceChargeReasonCode::cases(), 'value')));
     }
 
     public function test_allowance_charge_reason_code_is_allowance(): void {

@@ -13,7 +13,7 @@ declare(strict_types=1);
 namespace ERechnungToolkit\Parsers;
 
 use CommonToolkit\Enums\CurrencyCode;
-use CommonToolkit\Helper\Data\NumberHelper;
+use CommonToolkit\Helper\Data\{NumberHelper, StringHelper};
 use CommonToolkit\Helper\FileSystem\File;
 use CommonToolkit\ValueObjects\Money;
 use DateTimeImmutable;
@@ -76,6 +76,9 @@ final class DatanormParser {
     /**
      * Parses a DATANORM file from a string.
      *
+     * The encoding is taken as given: CP850 accepts every byte, so umlauts that
+     * point to another encoding are only reported as a warning.
+     *
      * @param  string  $encoding  source encoding of the content (pass `UTF-8` for pre-converted content)
      */
     public function parse(string $content, string $encoding = 'CP850'): DatanormCatalog {
@@ -97,8 +100,14 @@ final class DatanormParser {
             ? [$this->parseHeaderV4($lines[0]), trim($this->rawField($lines[0], 126, 128))]
             : [$this->parseHeaderV5($this->fields($lines[0])), $this->field($this->fields($lines[0]), 4) ?? ''];
         $this->catalog = $catalog;
-        if ($currencyCode !== '' && strtoupper($currencyCode) !== $catalog->getCurrency()->value) {
-            $catalog->addWarning('line 1: unknown currency code, prices are read as EUR.');
+        $encodingWarning = $this->encodingWarning($content);
+        if ($encodingWarning !== null) {
+            $catalog->addWarning($encodingWarning);
+        }
+        if ($catalog->getCurrency() === CurrencyCode::GermanMark) {
+            $catalog->addWarning('line 1: prices are in German marks (DEM), not in euro.');
+        } elseif (strtoupper($currencyCode) !== $catalog->getCurrency()->value) {
+            $catalog->addWarning(sprintf('line 1: %s currency code, prices are read as EUR.', $currencyCode === '' ? 'no' : 'unknown'));
         }
 
         $lineCount = count($lines);
@@ -184,7 +193,7 @@ final class DatanormParser {
             version: DatanormVersion::V4,
             dataMark: null,
             creationDate: $date,
-            currency: CurrencyCode::tryFrom(strtoupper($currencyRaw)) ?? CurrencyCode::Euro,
+            currency: $this->currency($currencyRaw),
             infoText: trim($info) !== '' ? trim($info) : null
         );
     }
@@ -205,7 +214,7 @@ final class DatanormParser {
             version: DatanormVersion::V5,
             dataMark: DatanormDataMark::tryFrom($this->field($fields, 2) ?? ''),
             creationDate: $this->dateFromYmd($this->field($fields, 3) ?? ''),
-            currency: CurrencyCode::tryFrom(strtoupper($this->field($fields, 4) ?? '')) ?? CurrencyCode::Euro,
+            currency: $this->currency($this->field($fields, 4) ?? ''),
             description: $this->field($fields, 5),
             copyright: $this->field($fields, 6),
             creatorShortName: $this->field($fields, 7),
@@ -215,6 +224,49 @@ final class DatanormParser {
             creatorZip: $this->field($fields, 13),
             creatorCity: $this->field($fields, 14)
         );
+    }
+
+    /** DATANORM 4 schreibt die D-Mark als "DM"; ihre Preise dürfen nicht als Euro gelten. */
+    private function currency(string $code): CurrencyCode {
+        $code = strtoupper($code);
+
+        return $code === 'DM' ? CurrencyCode::GermanMark : (CurrencyCode::tryFrom($code) ?? CurrencyCode::Euro);
+    }
+
+    /**
+     * Hinweis, wenn der Inhalt nicht zur angegebenen Kodierung passt. Verglichen
+     * werden nur Umlaute in Wörtern: "³" und "°" kommen in jeder Kodierung vor,
+     * StringHelper::detectLegacyEncoding() hält "m³" in CP850 für Windows-1252.
+     */
+    private function encodingWarning(string $content): ?string {
+        if (preg_match('/[\x80-\xFF]/', $content) !== 1) {
+            return null;
+        }
+
+        $given = match ($name = StringHelper::normalizeEncodingName($this->encoding)) {
+            'CP437' => 'CP850',
+            'ISO-8859-1', 'ISO-8859-15' => 'Windows-1252',
+            default => $name,
+        };
+        if (mb_check_encoding($content, 'UTF-8')) {
+            $found = 'UTF-8';
+        } else {
+            $dos = preg_match_all('/[A-Za-z][\x81\x84\x94][a-z]|[A-Za-z]\xE1|[\x8E\x99\x9A][a-z]/', $content);
+            $windows = preg_match_all('/[A-Za-z][\xE4\xF6\xFC][a-z]|[A-Za-z]\xDF|[\xC4\xD6\xDC][a-z]/', $content);
+            $found = match (true) {
+                $dos > $windows => 'CP850',
+                $windows > $dos => 'Windows-1252',
+                default => null,
+            };
+        }
+
+        if ($given === 'UTF-8' && $found !== 'UTF-8') {
+            return sprintf('The content is not valid UTF-8%s, umlauts are wrong.', $found !== null ? " (it looks like {$found})" : '');
+        }
+
+        return $found !== null && $found !== $given && in_array($given, ['CP850', 'Windows-1252'], true)
+            ? "The content looks like {$found} but is read as {$this->encoding}, umlauts are wrong."
+            : null;
     }
 
     // ------------------------------------------------------------------
@@ -1019,6 +1071,10 @@ final class DatanormParser {
 
     /** Reads a fixed-width field (1-based byte positions) and decodes it. */
     private function rawField(string $line, int $from, int $to): string {
+        if ($this->encoding === 'UTF-8' && mb_check_encoding($line, 'UTF-8') && mb_substr($line, 123, 2, 'UTF-8') === DatanormVersion::V4->value) {
+            // Eine umgewandelte Datei zählt Zeichen; ein Umlaut im Infotext verschöbe sonst die Währung.
+            return mb_substr($line, $from - 1, $to - $from + 1, 'UTF-8');
+        }
         $raw = substr($line, $from - 1, $to - $from + 1);
         if ($this->encoding === 'UTF-8') {
             return $raw;

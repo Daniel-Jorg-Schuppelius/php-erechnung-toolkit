@@ -322,6 +322,53 @@ trait XRechnungDocuments {
             ->build();
     }
 
+    /**
+     * SEPA-Lastschrift (BG-19) trotz Bankverbindung des Verkäufers: Mandat,
+     * Gläubigerkennung und Käuferkonto statt eines Überweisungskontos (BR-DE-25).
+     */
+    private function directDebitXRechnung(): Document {
+        return $this->publicBuyerBuilder('XR-2026-0906')
+            ->withSeller('Verkäufer GmbH', 'DE123456789')
+            ->withBuyer('Öffentliche Verwaltung')
+            ->withBuyerAddress('Amtsweg 1', '80333', 'München')
+            ->withSepaDirectDebit('MANDAT-1', 'DE98ZZZ09999999999', 'DE02120300000000202051')
+            ->addLine('Wartung', 1, 300.00)
+            ->build();
+    }
+
+    /**
+     * Schlussrechnung mit angerechneten Abschlägen (BT-113) und Rundungsbetrag (BT-114).
+     */
+    private function prepaidXRechnung(): Document {
+        return $this->publicBuyerBuilder('XR-2026-0907')
+            ->withSeller('Verkäufer GmbH', 'DE123456789')
+            ->withBuyer('Öffentliche Verwaltung')
+            ->withBuyerAddress('Amtsweg 1', '80333', 'München')
+            ->withPrepaidAmount(119.00)
+            ->addLine('Wartung', 1, 300.10)
+            ->build()
+            ->setPayableRoundingAmount(Money::of('-0.12', CurrencyCode::Euro));
+    }
+
+    /**
+     * Kleinunternehmer mit Prozentnachlass, Versand und Verpackung ohne Angabe
+     * einer Steuerkategorie: alles muss in den Aufriss der Positionen (E) fallen.
+     */
+    private function exemptXRechnungWithAllowances(): Document {
+        return $this->publicBuyerBuilder('XR-2026-0908')
+            ->withSeller('Kleinbetrieb Muster', '', '201/987/65432')
+            ->withSellerIdentifier('201/987/65432')
+            ->withBuyer('Öffentliche Verwaltung')
+            ->withBuyerAddress('Amtsweg 1', '80333', 'München')
+            ->withTaxExemptionReason('Kein Ausweis von Umsatzsteuer, da Kleinunternehmer gemäß § 19 UStG')
+            ->addPercentageDiscount(10.0)
+            ->addLine('Reparatur', 1, 180.00, unitCode: UnitCode::LUMP_SUM, taxCategory: TaxCategory::EXEMPT)
+            ->addLine('Ersatzteil', 2, 10.00, taxCategory: TaxCategory::EXEMPT)
+            ->addShipping(5.90)
+            ->addPacking(2.10)
+            ->build();
+    }
+
     private function publicBuyerBuilder(string $id): ERechnungDocumentBuilder {
         return ERechnungDocumentBuilder::xrechnung($id, $this->leitwegId)
             ->withIssueDate(new DateTimeImmutable('2026-11-12'))

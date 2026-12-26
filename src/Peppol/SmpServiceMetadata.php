@@ -45,7 +45,10 @@ final class SmpServiceMetadata {
         return $this->endpoints;
     }
 
-    /** Ob die Antwort als `SignedServiceMetadata` geliefert wurde. */
+    /**
+     * Ob die Antwort als `SignedServiceMetadata` geliefert wurde. Die Signatur ist
+     * damit nicht geprüft; das bleibt dem Access-Point-Provider überlassen.
+     */
     public function isSigned(): bool {
         return $this->signed;
     }

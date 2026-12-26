@@ -19,6 +19,8 @@ use ERechnungToolkit\Builders\OrderBuilder;
 use ERechnungToolkit\Entities\{AllowanceCharge, Order, OrderLine};
 use ERechnungToolkit\Enums\UnitCode;
 use ERechnungToolkit\Generators\UglGenerator;
+use InvalidArgumentException;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\Contracts\BaseTestCase;
 
 /**
@@ -232,5 +234,43 @@ class UglGeneratorTest extends BaseTestCase {
         $this->assertSame('00000000990', substr($poa, 129, 11)); // Brutto je PE 9,90
         $this->assertSame('00000000990', substr($poa, 141, 11)); // Netto-Positionswert 9,90
         $this->assertSame('ST', $this->field($poa, 184, 186));    // Mengeneinheit
+    }
+
+    /** UGL hat dafür kein Feld; ohne ihn sähe der Großhändler einen höheren Betrag als die Bestellung. */
+    public function test_an_allowance_on_the_whole_order_is_refused(): void {
+        $this->order->addAllowanceCharge(AllowanceCharge::discount(Money::of('0.00', CurrencyCode::Euro), 'ohne Betrag'));
+        $this->assertCount(4, $this->records($this->generator->generateOrder($this->order)));
+
+        $this->order->addAllowanceCharge(AllowanceCharge::discount(Money::of('5.00', CurrencyCode::Euro), 'Rabatt'));
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('keinen Nachlass');
+        $this->generator->generateOrder($this->order);
+    }
+
+    /** @return array<string, array{float, string, string}> */
+    public static function unfittingValues(): array {
+        return [
+            'negative Menge' => [-2.0, '12.50', 'POA 39-49'],
+            'negativer Preis' => [2.0, '-12.50', 'POA 130-140'],
+            'Menge über der Feldbreite' => [100000000.0, '0.01', 'POA 39-49'],
+            'Positionswert über der Feldbreite' => [99999999.0, '12.50', 'POA 142-152'],
+        ];
+    }
+
+    #[DataProvider('unfittingValues')]
+    public function test_a_value_that_does_not_fit_its_field_is_refused(float $quantity, string $price, string $field): void {
+        $order = OrderBuilder::xbestellung('ORD-2')->withBuyer('Installateur Mueller')->withSeller('GC Grosshandel')
+            ->addLine('Kugelhahn', $quantity, $price, UnitCode::PIECE, 'ART-1')->build();
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage($field);
+        $this->generator->generateOrder($order);
+    }
+
+    public function test_the_largest_value_of_a_field_is_written(): void {
+        $order = OrderBuilder::xbestellung('ORD-3')->withBuyer('Installateur Mueller')->withSeller('GC Grosshandel')
+            ->addLine('Kugelhahn', 99999999.999, '1.00', UnitCode::PIECE, 'ART-1')->build();
+
+        $this->assertSame('99999999999', $this->field($this->records($this->generator->generateOrder($order))[1], 39, 49));
     }
 }

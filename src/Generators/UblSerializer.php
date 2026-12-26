@@ -220,8 +220,9 @@ final class UblSerializer {
 
         $this->element($dom, $elem, 'cbc:ChargeIndicator', $ac->isCharge() ? 'true' : 'false');
 
-        if ($ac->getReasonCode() !== null) {
-            $this->element($dom, $elem, 'cbc:AllowanceChargeReasonCode', $ac->getReasonCode()->value);
+        $reasonCode = $ac->getReasonCode()?->code();
+        if ($reasonCode !== null) {
+            $this->element($dom, $elem, 'cbc:AllowanceChargeReasonCode', $reasonCode);
         }
         if ($ac->getReason() !== null) {
             $this->element($dom, $elem, 'cbc:AllowanceChargeReason', $ac->getReason());

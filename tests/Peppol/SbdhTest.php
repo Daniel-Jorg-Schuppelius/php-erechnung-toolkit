@@ -17,8 +17,10 @@ use DOMDocument;
 use DOMXPath;
 use ERechnungToolkit\Builders\ERechnungDocumentBuilder;
 use ERechnungToolkit\Enums\ERechnungProfile;
-use ERechnungToolkit\Peppol\{ParticipantId, Sbdh};
+use ERechnungToolkit\Peppol\{BisValidator, ParticipantId, Sbdh};
+use ERechnungToolkit\Validators\ValidationMessage;
 use InvalidArgumentException;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\Contracts\BaseTestCase;
 
 /**
@@ -175,5 +177,32 @@ class SbdhTest extends BaseTestCase {
     public function test_rejects_documents_without_payload(): void {
         $this->expectException(InvalidArgumentException::class);
         Sbdh::payloadOf($this->sbdh()->toXml());
+    }
+
+    /** @return array<string, array{string, bool}> */
+    public static function creationDates(): array {
+        return [
+            'UTC' => ['2026-08-26T10:00:00Z', true],
+            'mit Sekundenbruchteil und Zone' => ['2026-08-26T10:00:00.123+02:00', true],
+            'Wort' => ['garbage-date', false],
+            'relatives Datum' => ['tomorrow', false],
+            'Tag, den es nicht gibt' => ['2026-02-30T10:00:00Z', false],
+            'leer' => ['', false],
+        ];
+    }
+
+    /** Auch ein unlesbarer Zeitpunkt ist ein unlesbarer Umschlag und keine fremde Exception. */
+    #[DataProvider('creationDates')]
+    public function test_creation_date_must_be_readable(string $text, bool $readable): void {
+        $envelope = (string) preg_replace('~(<(?:\w+:)?CreationDateAndTime[^>]*>)[^<]*~', '${1}' . $text, $this->sbdh()->envelope($this->invoiceXml), 1, $count);
+        $this->assertSame(1, $count);
+
+        $codes = array_map(static fn (ValidationMessage $m): string => $m->getCode(), (new BisValidator)->validateEnvelope($envelope)->getMessages());
+        $this->assertSame(!$readable, in_array('TK-PEPPOL-SBDH', $codes, true));
+
+        if (!$readable) {
+            $this->expectException(InvalidArgumentException::class);
+        }
+        $this->assertSame('2026-08-26', Sbdh::parse($envelope)->getCreationDateAndTime()->format('Y-m-d'));
     }
 }

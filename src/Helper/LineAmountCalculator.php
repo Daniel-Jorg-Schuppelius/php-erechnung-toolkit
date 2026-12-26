@@ -84,6 +84,23 @@ final class LineAmountCalculator {
         return $amount->getScale() > $scale ? $amount->withScale($scale) : $amount;
     }
 
+    /**
+     * Summe des Belegs (BT-106 bis BT-117) in höchstens den Stellen der Währung.
+     * Unbesetzte Stellen entfallen; ein feinerer Betrag wird abgelehnt und nicht
+     * gerundet: Einzeln gerundete Summen gingen untereinander nicht mehr auf
+     * (BR-CO-10 bis BR-CO-16).
+     *
+     * @throws InvalidArgumentException wenn der Betrag feiner ist als die Währung
+     */
+    public static function total(Money $amount, string $term): Money {
+        $rounded = self::amount($amount);
+        if (!$rounded->getDecimal()->equals($amount->getDecimal())) {
+            throw new InvalidArgumentException("$term: {$amount->getAmount()} {$amount->getCurrency()->value} hat mehr Nachkommastellen als die Währung.");
+        }
+
+        return $rounded;
+    }
+
     private static function withOwnScale(Money $price): Money {
         $currency = $price->getCurrency();
 

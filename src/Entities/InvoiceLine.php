@@ -203,13 +203,16 @@ final class InvoiceLine {
     /**
      * Creates a simple invoice line; the net amount is quantity x price / base
      * quantity, rounded once to the decimals of the currency.
+     *
+     * @param float|null $taxPercent Steuersatz (BT-152); null = der übliche der Kategorie, siehe {@see TaxCategory::rateFor()}
+     * @throws \InvalidArgumentException wenn die Kategorie den Satz nicht zulässt
      */
     public static function create(
         string $id,
         string $itemName,
         float $quantity,
         Money $unitPrice,
-        float $taxPercent = 19.0,
+        ?float $taxPercent = null,
         UnitCode|string $unitCode = UnitCode::PIECE,
         TaxCategory $taxCategory = TaxCategory::STANDARD,
         ?float $baseQuantity = null
@@ -222,7 +225,7 @@ final class InvoiceLine {
             itemName: $itemName,
             unitPrice: $unitPrice,
             taxCategory: $taxCategory,
-            taxPercent: $taxPercent,
+            taxPercent: $taxCategory->rateFor($taxPercent),
             baseQuantity: $baseQuantity
         );
     }

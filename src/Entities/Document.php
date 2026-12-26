@@ -13,11 +13,13 @@ declare(strict_types=1);
 namespace ERechnungToolkit\Entities;
 
 use CommonToolkit\Enums\CurrencyCode;
+use CommonToolkit\Helper\Data\StringHelper;
 use CommonToolkit\ValueObjects\Money;
 use DateTimeImmutable;
 use ERechnungToolkit\Contracts\Abstracts\DocumentAbstract;
 use ERechnungToolkit\Enums\{ERechnungProfile, InvoiceType, NoteSubjectCode, PaymentMeansCode, TaxCategory};
 use ERechnungToolkit\Generators\ERechnungGenerator;
+use ERechnungToolkit\Validators\DocumentRulesValidator;
 use InvalidArgumentException;
 
 /**
@@ -45,6 +47,8 @@ final class Document extends DocumentAbstract {
 
     private ?TaxTotal $taxTotal = null;
     private ?MonetaryTotal $monetaryTotal = null;
+    private ?Money $prepaidAmount = null;
+    private ?Money $payableRoundingAmount = null;
 
     private ?string $taxExemptionReason = null;
     private ?string $taxExemptionReasonCode = null;
@@ -434,15 +438,39 @@ final class Document extends DocumentAbstract {
     }
 
     /**
-     * Sets the monetary total manually.
+     * Sets the monetary total manually. Vorauszahlung (BT-113) und Rundungsbetrag
+     * (BT-114) gelten auch für spätere Neuberechnungen, alle anderen Summen
+     * ersetzt {@see recalculateTotals()} durch die gerechneten.
      */
     public function setMonetaryTotal(MonetaryTotal $monetaryTotal): self {
         $this->monetaryTotal = $monetaryTotal;
+        $this->prepaidAmount = $monetaryTotal->getPrepaidAmount();
+        $this->payableRoundingAmount = $monetaryTotal->getPayableRoundingAmount();
         return $this;
     }
 
     /**
-     * Recalculates tax and monetary totals from lines.
+     * Setzt die Vorauszahlung (BT-113), etwa angerechnete Abschläge; sie mindert
+     * den Zahlbetrag (BT-115). null nimmt sie zurück.
+     */
+    public function setPrepaidAmount(?Money $amount): self {
+        $this->prepaidAmount = $amount;
+        $this->recalculateTotals();
+        return $this;
+    }
+
+    /**
+     * Setzt den Rundungsbetrag (BT-114) des Zahlbetrags (BT-115); null nimmt ihn zurück.
+     */
+    public function setPayableRoundingAmount(?Money $amount): self {
+        $this->payableRoundingAmount = $amount;
+        $this->recalculateTotals();
+        return $this;
+    }
+
+    /**
+     * Recalculates tax and monetary totals from lines, allowances, charges,
+     * prepaid amount (BT-113) and rounding amount (BT-114).
      */
     public function recalculateTotals(): void {
         if (empty($this->lines)) {
@@ -512,7 +540,9 @@ final class Document extends DocumentAbstract {
             $this->lines,
             $this->allowanceCharges,
             $this->taxTotal,
-            $this->currency
+            $this->currency,
+            $this->prepaidAmount,
+            $this->payableRoundingAmount
         );
     }
 
@@ -552,7 +582,10 @@ final class Document extends DocumentAbstract {
     }
 
     /**
-     * Validates the document according to the profile.
+     * Checks the mandatory fields of the profile and the rules of
+     * {@see DocumentRulesValidator::validateTaxAndPayment()}. A subset of
+     * EN 16931 and XRechnung; {@see \ERechnungToolkit\Validators\KositValidator}
+     * decides on the finished XML.
      *
      * @return string[]
      */
@@ -583,8 +616,15 @@ final class Document extends DocumentAbstract {
             $errors[] = 'BT-44: Buyer name is mandatory';
         }
 
-        // BT-31/BT-32: Seller VAT or tax registration is mandatory
-        if (!$this->seller->hasVatId() && $this->seller->getTaxRegistrationId() === null) {
+        // BR-CO-26: der Verkäufer muss sich ohne die Steuernummer (BT-32) erkennen lassen.
+        if (!$this->seller->hasVatId()
+            && StringHelper::trimToNull($this->seller->getLegalEntityId()) === null
+            && StringHelper::trimToNull($this->seller->getLegalRegistrationId()) === null) {
+            $errors[] = 'BT-29/BT-30/BT-31: Seller identifier, legal registration or VAT ID is mandatory (BR-CO-26)';
+        }
+
+        // BR-S-02, BR-Z-02, BR-E-02 ...: nur "nicht steuerbar" (O) kommt ohne Steuerkennung aus.
+        if (!$this->seller->hasVatId() && StringHelper::trimToNull($this->seller->getTaxRegistrationId()) === null && $this->hasLineWithVat()) {
             $errors[] = 'BT-31/BT-32: Seller VAT ID or tax registration number is mandatory';
         }
 
@@ -593,10 +633,14 @@ final class Document extends DocumentAbstract {
             $errors[] = 'BG-25: At least one invoice line is required';
         }
 
-        // XRechnung specific: Buyer reference or order reference is required
+        foreach ((new DocumentRulesValidator)->validateTaxAndPayment($this)->getMessages() as $message) {
+            $errors[] = "{$message->getCode()}: {$message->getText()}";
+        }
+
         if ($this->profile->isXRechnung()) {
-            if (empty($this->buyerReference) && empty($this->orderReference)) {
-                $errors[] = 'BT-10: Buyer reference (Leitweg-ID) is mandatory for XRechnung';
+            // BR-DE-15: eine Bestellnummer (BT-13) ersetzt die Käuferreferenz nicht.
+            if (StringHelper::trimToNull($this->buyerReference) === null) {
+                $errors[] = 'BT-10: Buyer reference (Leitweg-ID) is mandatory for XRechnung (BR-DE-15)';
             }
 
             // Seller must have endpoint for XRechnung
@@ -611,6 +655,16 @@ final class Document extends DocumentAbstract {
         }
 
         return $errors;
+    }
+
+    private function hasLineWithVat(): bool {
+        foreach ($this->lines as $line) {
+            if ($line->getTaxCategoryCode() !== TaxCategory::OUT_OF_SCOPE->value) {
+                return true;
+            }
+        }
+
+        return $this->lines === [];
     }
 
     /**

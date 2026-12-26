@@ -15,6 +15,8 @@ namespace ERechnungToolkit\Entities;
 use CommonToolkit\Enums\CurrencyCode;
 use CommonToolkit\ValueObjects\Money;
 use ERechnungToolkit\Enums\TaxCategory;
+use ERechnungToolkit\Helper\LineAmountCalculator;
+use InvalidArgumentException;
 
 /**
  * Tax Total and Tax Subtotal for E-Rechnung (EN 16931).
@@ -23,16 +25,20 @@ use ERechnungToolkit\Enums\TaxCategory;
  * aus dem Steuerbetrag ({@see Money}) — kein getrenntes Währungsfeld mehr.
  */
 final class TaxTotal {
+    private Money $taxAmount;
+
     /** @var TaxSubtotal[] */
     private array $subtotals = [];
 
     /**
      * @param TaxSubtotal[] $subtotals
+     * @throws InvalidArgumentException wenn der Betrag feiner ist als die Währung (BR-DEC-13)
      */
     public function __construct(
-        private Money $taxAmount,
+        Money $taxAmount,
         array $subtotals = []
     ) {
+        $this->taxAmount = LineAmountCalculator::total($taxAmount, 'Steuersumme (BT-110)');
         $this->subtotals = $subtotals;
     }
 
@@ -81,13 +87,14 @@ final class TaxTotal {
     }
 
     /**
-     * Creates a simple tax total with a single rate.
+     * Creates a simple tax total with a single rate. The base is rounded to the currency before the tax is taken from it.
      */
     public static function simple(
         Money $taxableAmount,
         float $taxRate,
         TaxCategory $category = TaxCategory::STANDARD
     ): self {
+        $taxableAmount = LineAmountCalculator::amount($taxableAmount);
         $taxAmount = $taxableAmount->percentage($taxRate);
         $subtotal = new TaxSubtotal($taxableAmount, $taxAmount, $category, $taxRate);
 

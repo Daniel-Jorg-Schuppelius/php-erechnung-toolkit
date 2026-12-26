@@ -16,6 +16,7 @@ use CommonToolkit\Enums\CurrencyCode;
 use ERechnungToolkit\Entities\Datanorm\DatanormScalePrice;
 use ERechnungToolkit\Enums\{DatanormDataMark, DatanormDiscountKind, DatanormPriceIndicator, DatanormVersion};
 use ERechnungToolkit\Parsers\DatanormParser;
+use PHPUnit\Framework\Attributes\DataProvider;
 use RuntimeException;
 use Tests\Contracts\BaseTestCase;
 
@@ -532,5 +533,66 @@ class DatanormParserTest extends BaseTestCase {
         self::assertSame(7.5, $changes[1]->getDiscounts()[0]->getValue());
         self::assertCount(1, $catalog->getWarnings());
         self::assertStringContainsString('VENTIL-1', $catalog->getWarnings()[0]);
+    }
+
+    /** @return array<string, array{string, string, string, ?string}> */
+    public static function encodings(): array {
+        return [
+            'CP850 wie angegeben' => ['Mörtel groß 5 m³', 'CP850', 'CP850', null],
+            'nur Sonderzeichen in CP850' => ['Kies 5 m³ bei 20 °C', 'CP850', 'CP850', null],
+            'UTF-8 wie angegeben' => ['Mörtel groß', 'UTF-8', 'UTF-8', null],
+            'nur ASCII' => ['Rohr', 'UTF-8', 'CP850', null],
+            'UTF-8 als CP850 gelesen' => ['Mörtel groß', 'UTF-8', 'CP850', 'looks like UTF-8'],
+            'Windows-1252 als CP850 gelesen' => ['Mörtel groß', 'Windows-1252', 'CP850', 'looks like Windows-1252'],
+            'CP850 als Windows-1252 gelesen' => ['Mörtel groß', 'CP850', 'CP1252', 'looks like CP850'],
+            'CP850 als UTF-8 gelesen' => ['Mörtel groß', 'CP850', 'UTF-8', 'not valid UTF-8'],
+        ];
+    }
+
+    /** CP850 nimmt jedes Byte an: Eine falsche Kodierung zerstört Umlaute, ohne dass das Lesen scheitert. */
+    #[DataProvider('encodings')]
+    public function test_a_wrong_encoding_is_warned(string $text, string $written, string $read, ?string $warning): void {
+        $content = iconv('UTF-8', $written, $this->v5File(["A;N;X-1;{$text};;PCE;2;1;1000;;;;"]));
+        self::assertNotFalse($content);
+
+        $catalog = $this->parser->parse($content, $read);
+
+        if ($warning === null) {
+            self::assertSame([], $catalog->getWarnings());
+            self::assertSame($text, $catalog->getArticles()[0]->getName());
+
+            return;
+        }
+        self::assertCount(1, $catalog->getWarnings());
+        self::assertStringContainsString($warning, $catalog->getWarnings()[0]);
+    }
+
+    /** Die Kopfzeile zählt Zeichen; mit Bytes gezählt stünde statt der Währung "4DM" im Feld. */
+    public function test_prices_in_german_marks_are_not_read_as_euro(): void {
+        $article = "\r\nA;N;X-1;30;Rohr;;1;0;m;1000;;;;\r\n";
+        $header = fn (string $info): string => str_replace('04EUR', '04DM ', $this->v4Header($info));
+        $cp850 = $header((string) iconv('UTF-8', 'CP850', 'Katalog für Süd')) . $article;
+        $v5 = str_replace(';EUR;', ';DM;', $this->v5File(['A;N;X-1;Rohr;;PCE;2;1;1000;;;;']));
+
+        foreach ([
+            'CP850' => [$cp850, 'CP850'],
+            'umgewandelt, nach Zeichen gefüllt' => [(string) iconv('CP850', 'UTF-8', $cp850), 'UTF-8'],
+            'nach Bytes gefüllt' => [$header('Katalog für Süd') . $article, 'UTF-8'],
+            'DATANORM 5' => [$v5, 'UTF-8'],
+        ] as $case => [$content, $encoding]) {
+            $catalog = $this->parser->parse($content, $encoding);
+
+            self::assertSame(CurrencyCode::GermanMark, $catalog->getCurrency(), $case);
+            self::assertSame('10.00 DEM', (string) $catalog->getArticles()[0]->getPrice(), $case);
+            self::assertCount(1, $catalog->getWarnings());
+            self::assertStringContainsString('German marks', $catalog->getWarnings()[0]);
+        }
+    }
+
+    public function test_a_missing_currency_is_warned(): void {
+        $catalog = $this->parser->parse(str_replace(';EUR;', ';;', $this->v5File(['A;N;X-1;Rohr;;PCE;2;1;1000;;;;'])));
+
+        self::assertSame(CurrencyCode::Euro, $catalog->getCurrency());
+        self::assertSame(['line 1: no currency code, prices are read as EUR.'], $catalog->getWarnings());
     }
 }

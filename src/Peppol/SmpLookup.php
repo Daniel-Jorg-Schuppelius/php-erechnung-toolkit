@@ -12,6 +12,7 @@ declare(strict_types=1);
 
 namespace ERechnungToolkit\Peppol;
 
+use CommonToolkit\Helper\Data\{IPHelper, WebLinkHelper};
 use DateTimeImmutable;
 use DOMDocument;
 use DOMElement;
@@ -92,9 +93,16 @@ final class SmpLookup {
      * Ermittelt die SMP-Basis-URL des Teilnehmers.
      *
      * NAPTR-Zonen brauchen einen {@see DnsNaptrResolverInterface}; in den
-     * CNAME-Zonen ist der DNS-Name selbst der SMP-Host.
+     * CNAME-Zonen ist der DNS-Name selbst der SMP-Host. Das Verfahren sieht dort
+     * nur http vor; neue Anbindungen nutzen die NAPTR-Zonen.
      *
-     * @throws RuntimeException wenn für eine NAPTR-Zone kein Resolver gesetzt ist.
+     * Aus NAPTR gelten nur http(s)-Ziele mit öffentlichem Host. Ob ein Name auf
+     * eine interne Adresse zeigt, muss der HTTP-Client beim Verbinden prüfen;
+     * eine Prüfung vorab ließe sich per DNS umgehen.
+     *
+     * @return string|null null, wenn der Teilnehmer nicht eingetragen ist.
+     * @throws RuntimeException wenn für eine NAPTR-Zone kein Resolver gesetzt ist
+     *                          oder kein Eintrag ein zulässiges Ziel nennt.
      */
     public function resolveSmpBaseUrl(ParticipantId $participantId, SmlZone|string $zone = SmlZone::PRODUCTION): ?string {
         $usesNaptr = $zone instanceof SmlZone ? $zone->usesNaptr() : true;
@@ -114,7 +122,29 @@ final class SmpLookup {
         $resolver = $this->dnsResolver;
         $urls = $resolver->resolveSmpUrls(self::dnsName($participantId, $zone));
 
-        return $urls === [] ? null : rtrim($urls[0], '/');
+        foreach ($urls as $url) {
+            if (self::isPublicTarget($url)) {
+                return rtrim($url, '/');
+            }
+        }
+        if ($urls !== []) {
+            // null hieße "nicht registriert"; der Teilnehmer ist aber eingetragen.
+            $this->logErrorAndThrow(RuntimeException::class, 'Der SML-Eintrag nennt keine öffentliche http(s)-Adresse als SMP.');
+        }
+
+        return null;
+    }
+
+    /** http(s)-Adresse, deren Host eine weltweit erreichbare IP-Adresse oder ein vollständiger DNS-Name ist. */
+    private static function isPublicTarget(string $url): bool {
+        $host = WebLinkHelper::origin($url) !== null ? (string) WebLinkHelper::getHost($url) : '';
+        $literal = trim($host, '[]');
+        if (IPHelper::isValidIP($literal)) {
+            return IPHelper::isGlobalIP($literal);
+        }
+
+        // Eine Endung mit Ziffer am Anfang ("127.1", "0x7f.0x1") läse der HTTP-Client als IP-Adresse.
+        return preg_match('/\.(?!(?:localhost|local|internal)\.?$)[a-z][a-z0-9-]*\.?$/Di', $host) === 1;
     }
 
     /** URL der Service Group eines Teilnehmers. */
@@ -130,7 +160,8 @@ final class SmpLookup {
     /**
      * Liest die im SMP registrierten Dokumenttypen des Teilnehmers.
      *
-     * @throws RuntimeException wenn der SMP nicht antwortet oder die Antwort unlesbar ist.
+     * @throws RuntimeException wenn der SMP nicht antwortet, die Antwort unlesbar
+     *                          ist oder zu einem anderen Teilnehmer gehört.
      */
     public function fetchServiceGroup(ParticipantId $participantId, string $smpBaseUrl): SmpServiceGroup {
         $url = self::serviceGroupUrl($participantId, $smpBaseUrl);
@@ -143,7 +174,17 @@ final class SmpLookup {
             );
         }
 
-        return $this->parseServiceGroup($response->getBody());
+        $group = $this->parseServiceGroup($response->getBody());
+        $this->assertSameParticipant($participantId, $group->getParticipantId());
+
+        return $group;
+    }
+
+    /** Eine Antwort für einen anderen Teilnehmer lieferte dessen Zustelladresse - die Rechnung ginge an den Falschen. */
+    private function assertSameParticipant(ParticipantId $requested, ParticipantId $answered): void {
+        if (!$answered->equals($requested)) {
+            $this->logErrorAndThrow(RuntimeException::class, 'Die SMP-Antwort gehört zu einem anderen Teilnehmer als angefragt.');
+        }
     }
 
     /**
@@ -156,7 +197,8 @@ final class SmpLookup {
     /**
      * Liest die Endpunkte zu einem Dokumenttyp.
      *
-     * @throws RuntimeException wenn der SMP nicht antwortet oder die Antwort unlesbar ist.
+     * @throws RuntimeException wenn der SMP nicht antwortet, die Antwort unlesbar ist
+     *                          oder zu einem anderen Teilnehmer oder Dokumenttyp gehört.
      */
     public function fetchServiceMetadata(ParticipantId $participantId, DocumentTypeId $documentTypeId, string $smpBaseUrl): SmpServiceMetadata {
         $url = self::serviceMetadataUrl($participantId, $documentTypeId, $smpBaseUrl);
@@ -169,7 +211,13 @@ final class SmpLookup {
             );
         }
 
-        return $this->parseServiceMetadata($response->getBody());
+        $metadata = $this->parseServiceMetadata($response->getBody());
+        $this->assertSameParticipant($participantId, $metadata->getParticipantId());
+        if (!$metadata->getDocumentTypeId()->covers($documentTypeId)) {
+            $this->logErrorAndThrow(RuntimeException::class, 'Die SMP-Antwort gehört zu einem anderen Dokumenttyp als angefragt.');
+        }
+
+        return $metadata;
     }
 
     /**

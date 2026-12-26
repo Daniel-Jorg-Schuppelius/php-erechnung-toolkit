@@ -24,10 +24,10 @@ use ERRORToolkit\Traits\ErrorLog;
  *
  * Embeds the Order-X CII XML (as `order-x.xml`) into a PDF/A-3 file — the
  * order-side counterpart to {@see ZugferdPdfGenerator}. Reuses the same
- * PDF writer from dschuppelius/php-pdf-toolkit; the embedded attachment name is
+ * PDF writer from daniel-jorg-schuppelius/php-pdf-toolkit; the embedded attachment name is
  * overridden via the writer's `invoice_filename` option.
  *
- * Requires dschuppelius/php-pdf-toolkit.
+ * Requires daniel-jorg-schuppelius/php-pdf-toolkit.
  */
 final class OrderXPdfGenerator {
     use ErrorLog;
@@ -66,7 +66,7 @@ final class OrderXPdfGenerator {
         OrderXProfile $profile = OrderXProfile::COMFORT
     ): ?string {
         if (!$this->isAvailable()) {
-            $this->logError('Order-X PDF generation requires dschuppelius/php-pdf-toolkit. Install with: composer require dschuppelius/php-pdf-toolkit');
+            $this->logError('Order-X PDF generation requires daniel-jorg-schuppelius/php-pdf-toolkit. Install with: composer require daniel-jorg-schuppelius/php-pdf-toolkit');
             return null;
         }
 
