@@ -15,6 +15,7 @@ namespace ERechnungToolkit\Helper\Gaeb;
 use CommonToolkit\Helper\Data\StringHelper;
 use DOMDocument;
 use DOMElement;
+use ERechnungToolkit\Helper\XmlText;
 use SimpleXMLElement;
 
 /**
@@ -42,7 +43,7 @@ final class GaebFormattedText {
                 $parent->appendChild($dom->createElement('br'));
             }
             if ($line !== '' || count($lines) === 1) {
-                $parent->appendChild($dom->createElement('span', htmlspecialchars($line, ENT_XML1)));
+                $parent->appendChild($dom->createElement('span', XmlText::escape($line)));
             }
         }
     }

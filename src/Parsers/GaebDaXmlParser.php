@@ -18,7 +18,7 @@ use CommonToolkit\ValueObjects\Money;
 use ERechnungToolkit\Entities\Gaeb\{GaebBoq, GaebCatalog, GaebCatalogAssignment, GaebChangeOrder, GaebCostApproach, GaebCostType, GaebItem, GaebOrder, GaebOrderItem, GaebParty, GaebQuantitySplit, GaebSection, GaebSubDescription, GaebTakeoffLine, GaebTextComplement, GaebTotals, GaebUpComponent};
 use ERechnungToolkit\Enums\{GaebAlternativeBidStatus, GaebChangeOrderInitiator, GaebChangeOrderPhase, GaebChangeOrderStatus, GaebItemType, GaebMarkupType, GaebPhase};
 use ERechnungToolkit\Exceptions\MalformedXmlException;
-use ERechnungToolkit\Helper\Gaeb\{GaebFormattedText, GaebTakeoffRecord};
+use ERechnungToolkit\Helper\Gaeb\{GaebFormattedText, GaebTakeoffRecord, GaebXml};
 use ERechnungToolkit\Helper\XmlLoader;
 use InvalidArgumentException;
 use SimpleXMLElement;
@@ -48,13 +48,22 @@ final class GaebDaXmlParser {
     /** Scale of every amount: GAEB prices carry a tenth of a cent. */
     private const PRICE_SCALE = 4;
 
+    /** The rate of a markup item has six decimals (`tgDecimal_9_6`). */
+    private const RATE_SCALE = 6;
+
     public function parse(string $xml): GaebBoq {
+        $xml = GaebXml::withoutPrefix($xml);
         $root = $this->load($xml);
         $version = $this->extractVersion($xml);
         $phaseCode = $this->extractPhase($xml);
 
         $boq = $this->findDeep($root, 'BoQ');
-        $currency = $this->parseCurrency($root);
+        $warnings = [];
+        $currency = GaebXml::currency(
+            $this->textOf($this->findDeep($root, 'Cur')),
+            ($this->findDeep($root, 'UP') ?? $this->findDeep($root, 'IT') ?? $this->findDeep($root, 'Total')) !== null,
+            $warnings
+        );
         $sections = [];
         $items = [];
         $counters = ['section' => 0, 'item' => 0];
@@ -81,6 +90,7 @@ final class GaebDaXmlParser {
             currency: $currency,
             preamble: $this->parsePreamble($this->findFirst($root, 'Award')),
             bidCommentPermitted: $this->yesNo($this->findFirst($this->findFirst($root, 'PrjInfo'), 'BidCommPerm')),
+            warnings: $warnings,
         );
     }
 
@@ -94,6 +104,7 @@ final class GaebDaXmlParser {
      * @throws InvalidArgumentException If the file is no GAEB DA XML or has no `Order` block
      */
     public function parseOrder(string $xml): GaebOrder {
+        $xml = GaebXml::withoutPrefix($xml);
         $root = $this->load($xml);
         $order = $this->findFirst($root, 'Order');
         if ($order === null) {
@@ -103,7 +114,12 @@ final class GaebDaXmlParser {
         $info = $this->findFirst($order, 'OrderInfo');
         $supplier = $this->findFirst($order, 'SupplierInfo');
         $customer = $this->findFirst($order, 'CustomerInfo');
-        $currency = CurrencyCode::tryFrom(strtoupper((string) $this->ownText($this->findFirst($info, 'Cur')))) ?? CurrencyCode::Euro;
+        $warnings = [];
+        $currency = GaebXml::currency(
+            $this->ownText($this->findFirst($info, 'Cur')),
+            $this->findDeep($order, 'NetPrice') !== null,
+            $warnings
+        );
 
         $items = [];
         foreach ($order->children() as $child) {
@@ -126,6 +142,7 @@ final class GaebDaXmlParser {
             orderNo: $this->ownText($this->findFirst($info, 'PartNo')),
             phase: GaebPhase::fromCode($this->ownText($this->findFirst($order, 'DP')) ?? $this->extractPhase($xml)),
             date: $this->ownText($this->findFirst($this->findFirst($root, 'GAEBInfo'), 'Date')),
+            warnings: $warnings,
         );
     }
 
@@ -183,7 +200,7 @@ final class GaebDaXmlParser {
      */
     private function load(string $xml): SimpleXMLElement {
         try {
-            $root = simplexml_import_dom(XmlLoader::load($this->stripNamespaces($xml)));
+            $root = simplexml_import_dom(XmlLoader::load(GaebXml::withoutNamespaces($xml)));
         } catch (MalformedXmlException $e) {
             throw new InvalidArgumentException($e->getCode() === MalformedXmlException::DOCUMENT_TYPE
                 ? 'GAEB file contains an illegal DOCTYPE declaration.'
@@ -346,7 +363,10 @@ final class GaebDaXmlParser {
             longText: $this->trimOrNull($longText),
             quantity: $qty,
             unit: $unit,
-            unitPrice: $this->money($this->textOf($this->findFirst($item, 'UP')), $currency),
+            // A markup item carries its rate where the others carry their price.
+            unitPrice: $item->getName() === 'MarkupItem'
+                ? Money::ofNullable($this->cleanNumber($this->textOf($this->findFirst($item, 'Markup'))), $currency, self::RATE_SCALE)
+                : $this->money($this->textOf($this->findFirst($item, 'UP')), $currency),
             totalPrice: $this->money($this->textOf($this->findFirst($item, 'IT')), $currency),
             // Only the own text node: <Provis>WithTotal</Provis>. Older files
             // carry a ProvisQty below it which names no kind.
@@ -354,6 +374,7 @@ final class GaebDaXmlParser {
             alternativeGroup: $this->trimOrNull($this->textOf($this->findFirst($item, 'ALNGroupNo'))),
             alternativeNo: $alternativeNo === null ? null : (int) $alternativeNo,
             markupType: GaebMarkupType::tryFrom((string) $this->trimOrNull($this->textOf($this->findFirst($item, 'MarkupType')))),
+            markupBase: $this->money($this->textOf($this->findFirst($item, 'ITMarkup')), $currency),
             bidUpDownRequired: $this->textOf($this->findFirst($item, 'BidUpDownReq')) === 'Yes',
             bidUpDownPercent: $this->trimOrNull($this->textOf($this->findFirst($item, 'BidUpDownPct'))),
             catalogueNo: $this->trimOrNull($this->textOf($this->findDeep($item, 'WICNo'))),
@@ -375,8 +396,18 @@ final class GaebDaXmlParser {
             quantitySplits: $this->parseQuantitySplits($item),
             takeoffLines: $this->parseTakeoffLines($item),
             costApproaches: $this->parseCostApproaches($item),
+            commissioned: $this->parseCommissioned($item),
             position: $position,
         );
+    }
+
+    /** Whether the client ordered an alternative or provisional item; null where the file says nothing. */
+    private function parseCommissioned(SimpleXMLElement $item): ?bool {
+        return match ($this->trimOrNull($this->textOf($this->findFirst($item, 'Accepted')))) {
+            'AltAccept' => true,
+            'BasReject' => false,
+            default => $this->isYes($item, 'ProvisAccpt') ? true : null,
+        };
     }
 
     private function detectType(SimpleXMLElement $item, ?string $alternativeNo, ?string $qty, ?string $unit, ?string $shortText): GaebItemType {
@@ -891,19 +922,6 @@ final class GaebDaXmlParser {
     }
 
     /**
-     * Currency of the document (GAEB `Cur`). The schema demands it, so an
-     * unreadable value falls back to the euro instead of guessing per amount.
-     */
-    private function parseCurrency(SimpleXMLElement $root): CurrencyCode {
-        $code = $this->trimOrNull($this->textOf($this->findDeep($root, 'Cur')));
-        if ($code === null) {
-            return CurrencyCode::Euro;
-        }
-
-        return CurrencyCode::tryFrom(strtoupper($code)) ?? CurrencyCode::Euro;
-    }
-
-    /**
      * Amount in the currency of the document. GAEB carries a tenth of a cent in
      * the unit price (`EPZPF` in the older families), so the scale is four -
      * rounding to two would silently change a bid.
@@ -925,10 +943,5 @@ final class GaebDaXmlParser {
         // Undecipherable content stays null instead of becoming an amount of 0 -
         // in a bill of quantity that is a meaningful difference.
         return NumberHelper::normalizeDecimalStringOrNull($value);
-    }
-
-    /** Drop the default namespace so that SimpleXML works without prefixes. */
-    private function stripNamespaces(string $xml): string {
-        return (string) preg_replace('/\sxmlns(:\w+)?="[^"]*"/', '', $xml);
     }
 }

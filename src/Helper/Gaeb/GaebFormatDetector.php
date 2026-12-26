@@ -115,7 +115,7 @@ final class GaebFormatDetector {
             if (preg_match('#GAEB_DA_XML/DA([0-9A-Za-z.]+)/#', $content, $matches) === 1) {
                 return $matches[1];
             }
-            if (preg_match('#<DP>\s*([0-9A-Za-z]+)\s*</DP>#', $content, $matches) === 1) {
+            if (preg_match('#<DP>\s*([0-9A-Za-z]+)\s*</DP>#', GaebXml::withoutPrefix($content), $matches) === 1) {
                 return $matches[1];
             }
 

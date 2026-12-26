@@ -81,6 +81,48 @@ class Da11Test extends BaseTestCase {
         }
     }
 
+    /**
+     * Der Zwischensummen-Index (Stelle 12) grenzt Zwischensummen ab und übersteht beide Richtungen:
+     * Mit ihm umfasst die Zwischensumme 0001C0 nur die Zeilen des Index B, 2 + 4 = 6.
+     */
+    public function test_subtotal_index_is_kept(): void {
+        $line = static fn (string $length, string $address, string $index, string $kind = ' '): GaebTakeoffLine => new GaebTakeoffLine(
+            kind: $kind,
+            formula: '04',
+            values: ['1000', $length],
+            address: $address,
+            subtotalIndex: $index
+        );
+        $raw = (new Da11Generator)->generate(new GaebBoq(items: [
+            new GaebItem(reference: '01.02.0010', takeoffLines: [
+                $line('1000', '0001A0', 'A'),
+                $line('2000', '0001B0', 'B'),
+                $line('4000', '0001C0', 'B', GaebTakeoffLine::KIND_SUBTOTAL),
+            ]),
+        ]));
+
+        $this->assertSame('A', mb_substr(explode("\r\n", $raw)[1], 11, 1));
+
+        $item = (new Da11Parser)->parse($raw)->getItems()[0];
+        $this->assertSame(['A', 'B', 'B'], array_map(static fn (GaebTakeoffLine $l): ?string => $l->getSubtotalIndex(), $item->getTakeoffLines()));
+
+        $survey = (new GaebTakeoffCalculator)->total($item);
+        $this->assertSame(7.0, $survey['quantity']);
+        $this->assertSame(6.0, $survey['results']['0001C0']);
+    }
+
+    /** Eine Aufmaßzeile ohne Ordnungszahl gehört zu keiner Position; sie wird genannt statt still ausgelassen. */
+    public function test_line_without_an_ordinal_number_is_reported(): void {
+        $lines = explode("\r\n", (new Da11Generator)->generate($this->document()));
+        $lines[2] = '11' . str_repeat(' ', 9) . mb_substr($lines[2], 11);
+
+        $boq = (new Da11Parser)->parse(implode("\r\n", $lines));
+
+        $this->assertCount(2, $boq->getItems()[0]->getTakeoffLines());
+        $this->assertSame(['1 Aufmaßzeile(n) ohne Ordnungszahl gehören zu keiner Position und fehlen (Zeile 0001D0).'], $boq->getWarnings());
+        $this->assertSame([], (new Da11Parser)->parse((new Da11Generator)->generate($this->document()))->getWarnings());
+    }
+
     /** Die OZ-Maske zerlegt die Ordnungszahl wieder in ihre Gruppen. */
     public function test_mask_splits_the_ordinal_number(): void {
         $boq = (new Da11Parser)->parse((new Da11Generator)->generate($this->document()));

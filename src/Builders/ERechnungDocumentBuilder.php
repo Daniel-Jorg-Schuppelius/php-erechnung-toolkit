@@ -75,6 +75,7 @@ final class ERechnungDocumentBuilder {
     private ?string $buyerLegalRegistrationScheme = null;
 
     private ?Party $deliveryParty = null;
+    private ?Party $payee = null;
 
     private ?DateTimeImmutable $dueDate = null;
     private ?DateTimeImmutable $taxPointDate = null;
@@ -417,6 +418,16 @@ final class ERechnungDocumentBuilder {
 
     // === Payment ===
 
+    /**
+     * Zahlungsempfänger (BG-10), wenn er vom Verkäufer abweicht, etwa eine
+     * Factoring-Bank. Trägt er eine Bankverbindung, wird diese ausgewiesen statt
+     * der des Verkäufers.
+     */
+    public function withPayee(Party $payee): self {
+        $this->payee = $payee;
+        return $this;
+    }
+
     public function withPaymentMeans(PaymentMeansCode $code): self {
         $this->paymentMeansCode = $code;
         return $this;
@@ -702,6 +713,7 @@ final class ERechnungDocumentBuilder {
             projectReference: $this->projectReference,
             paymentMeansCode: $this->paymentMeansCode,
             paymentTerms: $this->paymentTerms,
+            payee: $this->payee,
             deliveryParty: $this->deliveryParty,
             deliveryDate: $this->deliveryDate,
             precedingInvoiceReference: $this->precedingInvoiceReference

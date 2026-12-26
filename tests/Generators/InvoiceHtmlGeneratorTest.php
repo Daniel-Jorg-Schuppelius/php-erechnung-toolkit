@@ -12,8 +12,12 @@ declare(strict_types=1);
 
 namespace Tests\Generators;
 
+use CommonToolkit\Enums\CurrencyCode;
+use CommonToolkit\ValueObjects\Money;
 use DateTimeImmutable;
 use ERechnungToolkit\Builders\ERechnungDocumentBuilder;
+use ERechnungToolkit\Entities\{AllowanceCharge, Document, InvoiceLine, MonetaryTotal, Party};
+use ERechnungToolkit\Enums\{AllowanceChargeReasonCode, TaxCategory, UnitCode};
 use ERechnungToolkit\Generators\InvoiceHtmlGenerator;
 use PHPUnit\Framework\TestCase;
 
@@ -235,7 +239,92 @@ class InvoiceHtmlGeneratorTest extends TestCase {
         $this->assertStringNotContainsString('E-Mail:', $html);
     }
 
-    private function createTestInvoice(): \ERechnungToolkit\Entities\Document {
+    /** Die Ansicht trägt dieselben Zahlen wie die XML: Abzüge, Vorauszahlung, Rundung und Zahlbetrag. */
+    public function test_totals_lead_from_the_lines_to_the_payable_amount(): void {
+        $line = new InvoiceLine('1', 2.0, UnitCode::HOUR, Money::of('190.00', CurrencyCode::Euro), 'Beratung', Money::of('100.00', CurrencyCode::Euro), TaxCategory::STANDARD, 19.0);
+        $line->addAllowanceCharge(new AllowanceCharge(false, Money::of('20.00', CurrencyCode::Euro), AllowanceChargeReasonCode::DISCOUNT, 'Treuerabatt', Money::of('200.00', CurrencyCode::Euro), 10.0));
+        $line->addAllowanceCharge(new AllowanceCharge(true, Money::of('10.00', CurrencyCode::Euro), null, 'Nachtarbeit'));
+        $invoice = ERechnungDocumentBuilder::create('INV-2026-006')
+            ->withIssueDate(new DateTimeImmutable('2026-11-14'))
+            ->withSeller('Test GmbH', 'DE123456789')
+            ->withBuyer('Kunde AG')
+            ->addInvoiceLine($line)
+            ->addDiscount('15.00', 'Messerabatt')
+            ->addShipping('5.00')
+            ->build();
+        $invoice->setMonetaryTotal(new MonetaryTotal(
+            lineExtensionAmount: Money::of('190.00', CurrencyCode::Euro),
+            taxExclusiveAmount: Money::of('180.00', CurrencyCode::Euro),
+            taxInclusiveAmount: Money::of('214.20', CurrencyCode::Euro),
+            payableAmount: Money::of('164.00', CurrencyCode::Euro),
+            allowanceTotalAmount: Money::of('15.00', CurrencyCode::Euro),
+            chargeTotalAmount: Money::of('5.00', CurrencyCode::Euro),
+            prepaidAmount: Money::of('50.00', CurrencyCode::Euro),
+            payableRoundingAmount: Money::of('-0.20', CurrencyCode::Euro),
+        ));
+
+        $text = $this->text($invoice);
+
+        $this->assertStringContainsString('Treuerabatt (10 %): -20,00 EUR', $text);
+        $this->assertStringContainsString('Nachtarbeit: 10,00 EUR', $text);
+        $this->assertStringContainsString(implode(' ', [
+            'Summe der Positionen 190,00 EUR',
+            'Messerabatt -15,00 EUR',
+            'Versandkosten 5,00 EUR',
+            'Zwischensumme 180,00 EUR',
+            'Mehrwertsteuer (19%) 34,20 EUR',
+            'Gesamtbetrag 214,20 EUR',
+            'Bereits gezahlt -50,00 EUR',
+            'Rundung -0,20 EUR',
+            'Zahlbetrag 164,00 EUR',
+        ]), $text);
+    }
+
+    public function test_plain_invoice_shows_no_empty_total_lines(): void {
+        $text = $this->text($this->createTestInvoice());
+
+        $this->assertStringContainsString('Zwischensumme 1.500,00 EUR Mehrwertsteuer (19%) 285,00 EUR Gesamtbetrag 1.785,00 EUR', $text);
+        foreach (['Summe der Positionen', 'Bereits gezahlt', 'Rundung', 'Zahlbetrag'] as $label) {
+            $this->assertStringNotContainsString($label, $text);
+        }
+    }
+
+    /** Der Grund ohne Steuer (BT-120) gehört auf die Rechnung; ohne Text nennt die Ansicht die Steuerkategorie. */
+    public function test_tax_exemption_is_explained(): void {
+        $invoice = static fn (): ERechnungDocumentBuilder => ERechnungDocumentBuilder::create('INV-2026-007')
+            ->withIssueDate(new DateTimeImmutable('2026-11-14'))
+            ->withSeller('Test GmbH', 'DE123456789')
+            ->withBuyer('Kunde AG')
+            ->addLine('Bauleistung', 1, 100.00, taxPercent: 0.0, taxCategory: TaxCategory::REVERSE_CHARGE);
+
+        $this->assertStringContainsString(
+            'Mehrwertsteuer (0%) Steuerschuldnerschaft des Leistungsempfängers 0,00 EUR',
+            $this->text($invoice()->withTaxExemptionReason('Steuerschuldnerschaft des Leistungsempfängers')->build())
+        );
+        $this->assertStringContainsString('Mehrwertsteuer (0%) Steuerschuldumkehr (Reverse Charge) 0,00 EUR', $this->text($invoice()->build()));
+    }
+
+    /** Bei Factoring geht das Geld an den Zahlungsempfänger, nicht an den Verkäufer. */
+    public function test_payment_line_names_the_payee(): void {
+        $invoice = ERechnungDocumentBuilder::create('INV-2026-008')
+            ->withIssueDate(new DateTimeImmutable('2026-11-14'))
+            ->withSeller('Test GmbH', 'DE123456789')
+            ->withBuyer('Kunde AG')
+            ->withPayee((new Party(name: 'Factoring Bank AG'))->withBankingInfo('DE02120300000000202051', 'BYLADEM1001'))
+            ->addLine('Test', 1, 100.00)
+            ->build();
+
+        $this->assertStringContainsString('Zahlung: Factoring Bank AG, IBAN: DE02', $this->text($invoice));
+    }
+
+    /** Sichtbarer Text des Rumpfs, Zellen durch ein Leerzeichen getrennt. */
+    private function text(Document $invoice): string {
+        $html = (string) preg_replace('/<[^>]+>/', ' ', $this->generator->generateBodyContent($invoice));
+
+        return trim((string) preg_replace('/\s+/u', ' ', html_entity_decode($html)));
+    }
+
+    private function createTestInvoice(): Document {
         return ERechnungDocumentBuilder::create('INV-2026-001')
             ->withIssueDate(new DateTimeImmutable('2026-01-25'))
             ->withDueDate(new DateTimeImmutable('2026-02-25'))

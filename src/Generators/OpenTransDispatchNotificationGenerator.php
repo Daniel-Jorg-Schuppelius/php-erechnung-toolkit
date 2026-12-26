@@ -53,14 +53,11 @@ final class OpenTransDispatchNotificationGenerator implements OpenTransNamespace
         $parties->appendChild($this->party($advice->getDeliveryCustomerParty(), 'delivery'));
         $info->appendChild($parties);
 
-        $supplierRef = $this->dom->createElementNS(self::BMECAT_NS, 'bmecat:SUPPLIER_IDREF', $this->partyId($advice->getDespatchSupplierParty()));
-        $supplierRef->setAttribute('type', 'supplier_specific');
-        $info->appendChild($supplierRef);
+        $this->bmecatText($info, 'SUPPLIER_IDREF', $this->partyId($advice->getDespatchSupplierParty()))
+            ->setAttribute('type', 'supplier_specific');
         $shipmentRef = $this->ot('SHIPMENT_PARTIES_REFERENCE');
-        $deliveryRef = $this->ot('DELIVERY_IDREF');
-        $deliveryRef->setAttribute('type', 'delivery_specific');
-        $deliveryRef->appendChild($this->dom->createTextNode($this->partyId($advice->getDeliveryCustomerParty())));
-        $shipmentRef->appendChild($deliveryRef);
+        $this->otText($shipmentRef, 'DELIVERY_IDREF', $this->partyId($advice->getDeliveryCustomerParty()))
+            ->setAttribute('type', 'delivery_specific');
         $info->appendChild($shipmentRef);
         $this->otText($info, 'SHIPMENT_ID', $advice->getShipmentId());
         $header->appendChild($info);

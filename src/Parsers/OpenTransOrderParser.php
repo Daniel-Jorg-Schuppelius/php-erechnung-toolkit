@@ -14,7 +14,6 @@ namespace ERechnungToolkit\Parsers;
 
 use CommonToolkit\Enums\CurrencyCode;
 use CommonToolkit\ValueObjects\Money;
-use DateTimeImmutable;
 use DOMElement;
 use ERechnungToolkit\Entities\{Order, OrderLine};
 use ERechnungToolkit\Helper\{DecimalText, LineAmountCalculator};
@@ -53,7 +52,7 @@ final class OpenTransOrderParser {
         $info = '/ot:ORDER/ot:ORDER_HEADER/ot:ORDER_INFO';
 
         $id = $this->getValue("{$info}/ot:ORDER_ID") ?? '';
-        $issueDate = $this->getDate("{$info}/ot:ORDER_DATE") ?? new DateTimeImmutable('now');
+        $issueDate = $this->getDocumentDate("{$info}/ot:ORDER_DATE", 'ORDER_DATE');
         $currency = $this->readCurrency($this->getValue("{$info}/ot:CURRENCY"), 'CURRENCY');
 
         $buyer = $this->readParty("{$info}/ot:PARTIES", 'buyer');
@@ -82,10 +81,11 @@ final class OpenTransOrderParser {
         $id = $this->getNodeValue($node, 'ot:LINE_ITEM_ID') ?? '';
         $quantity = $this->readQuantity($this->getNodeValue($node, 'ot:QUANTITY'), $id);
         $unitCode = $this->readUnitCode($this->getNodeValue($node, 'bmecat:ORDER_UNIT'), $id);
-        $unitPrice = LineAmountCalculator::unitPriceOrNull($this->getNodeValue($node, 'ot:PRODUCT_PRICE_FIX/bmecat:PRICE_AMOUNT'), $currency)
+        // Eine Bestellung darf ohne Preise kommen; gemeldet wird nur, was nicht lesbar ist.
+        $unitPrice = $this->readUnitPriceOrNull($this->getNodeValue($node, 'ot:PRODUCT_PRICE_FIX/bmecat:PRICE_AMOUNT'), $currency, "Position {$id}: PRICE_AMOUNT")
             ?? Money::zero($currency);
         $baseQuantity = DecimalText::parseBaseQuantity($this->getNodeValue($node, 'ot:PRODUCT_PRICE_FIX/bmecat:PRICE_QUANTITY'));
-        $netAmount = Money::ofNullable($this->getNodeValue($node, 'ot:PRICE_LINE_AMOUNT'), $currency)
+        $netAmount = $this->readAmountOrNull($this->getNodeValue($node, 'ot:PRICE_LINE_AMOUNT'), $currency, "Position {$id}: PRICE_LINE_AMOUNT")
             ?? LineAmountCalculator::netAmount($unitPrice, $quantity, $baseQuantity);
 
         return new OrderLine(

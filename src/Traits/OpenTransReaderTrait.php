@@ -12,6 +12,7 @@ declare(strict_types=1);
 
 namespace ERechnungToolkit\Traits;
 
+use CommonToolkit\Helper\Data\DateHelper;
 use CommonToolkit\Helper\FileSystem\File;
 use DateTimeImmutable;
 use DOMDocument;
@@ -19,7 +20,6 @@ use DOMElement;
 use DOMNode;
 use DOMXPath;
 use ERechnungToolkit\Entities\{Party, PostalAddress};
-use Exception;
 use InvalidArgumentException;
 use RuntimeException;
 
@@ -105,14 +105,24 @@ trait OpenTransReaderTrait {
     }
 
     private function getDate(string $xpath, ?DOMElement $context = null): ?DateTimeImmutable {
-        $value = $context === null ? $this->getValue($xpath) : $this->getNodeValue($context, $xpath);
-        if ($value === null || $value === '') {
-            return null;
-        }
-        try {
-            return new DateTimeImmutable($value);
-        } catch (Exception) {
-            return null;
-        }
+        return $this->readDate(
+            $context === null ? $this->getValue($xpath) : $this->getNodeValue($context, $xpath),
+            (string) preg_replace('~^.*:~', '', $xpath)
+        );
+    }
+
+    /**
+     * Belegdatum mit der Uhrzeit, die openTRANS dort führt (dtDATETIME).
+     *
+     * @throws RuntimeException wenn kein Datum da ist
+     */
+    private function getDocumentDate(string $xpath, string $field): DateTimeImmutable {
+        $text = $this->getValue($xpath);
+        $day = $this->readRequiredDate($text, $field);
+
+        $text = (string) preg_replace('/\.\d+/', '', (string) $text); // Sekundenbruchteile
+        $format = DateHelper::getValidDateFormat($text, ['!Y-m-d\TH:i:sP', '!Y-m-d\TH:i:s']);
+
+        return $format !== null ? (DateTimeImmutable::createFromFormat($format, $text) ?: $day) : $day;
     }
 }

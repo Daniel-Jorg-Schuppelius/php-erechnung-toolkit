@@ -61,6 +61,14 @@ final class Document extends DocumentAbstract {
     private ?string $invoicedObjectIdentifier = null;
     private ?string $invoicedObjectScheme = null;
 
+    /** @var list<PaymentInstruction> */
+    private array $paymentInstructions = [];
+
+    private ?DirectDebit $directDebit = null;
+
+    /**
+     * @param string|null $invoiceTypeCode Code (BT-3) as read, if {@see InvoiceType} has no case for it
+     */
     public function __construct(
         private string $id,
         private DateTimeImmutable $issueDate,
@@ -80,7 +88,8 @@ final class Document extends DocumentAbstract {
         private ?Party $payee = null,
         private ?Party $deliveryParty = null,
         private ?DateTimeImmutable $deliveryDate = null,
-        private ?string $precedingInvoiceReference = null
+        private ?string $precedingInvoiceReference = null,
+        private ?string $invoiceTypeCode = null
     ) {}
 
     public function getId(): string {
@@ -91,8 +100,14 @@ final class Document extends DocumentAbstract {
         return $this->issueDate;
     }
 
+    /** Type (BT-3); a code without a case of its own counts as invoice or credit note, see {@see getInvoiceTypeCode()}. */
     public function getInvoiceType(): InvoiceType {
         return $this->invoiceType;
+    }
+
+    /** Type code (BT-3, UNTDID 1001) as read or given. */
+    public function getInvoiceTypeCode(): string {
+        return $this->invoiceTypeCode ?? $this->invoiceType->value;
     }
 
     public function getSeller(): Party {
@@ -143,6 +158,7 @@ final class Document extends DocumentAbstract {
         return $this->paymentTerms;
     }
 
+    /** Payee (BG-10), if it differs from the seller, e.g. a factoring bank; the bank account is then its own. */
     public function getPayee(): ?Party {
         return $this->payee;
     }
@@ -346,6 +362,34 @@ final class Document extends DocumentAbstract {
 
     public function getInvoicedObjectScheme(): ?string {
         return $this->invoicedObjectScheme;
+    }
+
+    /**
+     * Adds a payment instruction (BG-16). Without any, the generators derive one
+     * from the payment means code and the bank account of payee or seller.
+     */
+    public function addPaymentInstruction(PaymentInstruction $instruction): self {
+        $this->paymentInstructions[] = $instruction;
+        return $this;
+    }
+
+    /**
+     * @return list<PaymentInstruction>
+     */
+    public function getPaymentInstructions(): array {
+        return $this->paymentInstructions;
+    }
+
+    /**
+     * Sets the direct debit (BG-19); null removes it.
+     */
+    public function setDirectDebit(?DirectDebit $directDebit): self {
+        $this->directDebit = $directDebit;
+        return $this;
+    }
+
+    public function getDirectDebit(): ?DirectDebit {
+        return $this->directDebit;
     }
 
     /**

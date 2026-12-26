@@ -30,7 +30,8 @@ use InvalidArgumentException;
  * less, so writing it as DA XML loses nothing.
  *
  * What cannot be lost without damage is refused instead: an ordinal number that
- * does not fit would point at another item once it is cut.
+ * does not fit would point at another item once it is cut, a value of the takeoff
+ * would become another quantity.
  *
  * The content is what goes into the file, in the code page of its family -
  * GAEB 90 and DA11 in 850, GAEB 2000 in Windows-1252, DA XML in UTF-8.
@@ -48,7 +49,8 @@ final class GaebWriter {
      * @param  GaebParty|null  $contractor bidder, mandatory in X84/X86/X87
      * @return array{content: string, losses: list<string>}
      *
-     * @throws InvalidArgumentException If the format cannot be written or the ordinal numbers do not fit into it
+     * @throws InvalidArgumentException If the format cannot be written, the ordinal numbers do not fit into it or
+     *                                  a line of the takeoff does not fit its record
      */
     public function write(
         GaebBoq $boq,
@@ -65,7 +67,7 @@ final class GaebWriter {
         $result = match ($format) {
             GaebFormat::DaXml => [
                 'content' => $this->xml->generate($boq, $phase, $boq->getCurrency()->value, $date, 'php-erechnung-toolkit', null, null, $contractor, $client),
-                'losses' => $this->lossesForDaXml($boq),
+                'losses' => array_merge($this->lossesForDaXml($boq), $this->xml->getLosses()),
             ],
             GaebFormat::Gaeb2000 => [
                 'content' => $this->gaeb2000->generate($boq, $phase, null, $date),

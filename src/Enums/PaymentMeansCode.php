@@ -50,6 +50,12 @@ enum PaymentMeansCode: string {
     /** Direct debit (SEPA-Lastschrift) */
     case DIRECT_DEBIT = '49';
 
+    /** Credit card (Kreditkarte) */
+    case CREDIT_CARD = '54';
+
+    /** Debit card (Debitkarte) */
+    case DEBIT_CARD = '55';
+
     /** Standing agreement (Dauerauftrag) */
     case STANDING_AGREEMENT = '57';
 
@@ -59,7 +65,10 @@ enum PaymentMeansCode: string {
     /** SEPA direct debit (SEPA-Lastschrift) */
     case SEPA_DIRECT_DEBIT = '59';
 
-    /** Online payment service */
+    /** Online payment service (Online-Zahlungsdienst) */
+    case ONLINE_PAYMENT_SERVICE = '68';
+
+    /** Mutually defined (Vereinbarung der Parteien); for an online service see code 68 */
     case ONLINE_PAYMENT = 'ZZZ';
 
     /**
@@ -77,9 +86,12 @@ enum PaymentMeansCode: string {
             self::BANK_ACCOUNT => 'Banküberweisung',
             self::BANK_CARD => 'Bankkarte',
             self::DIRECT_DEBIT => 'Lastschrift',
+            self::CREDIT_CARD => 'Kreditkarte',
+            self::DEBIT_CARD => 'Debitkarte',
             self::STANDING_AGREEMENT => 'Dauerauftrag',
             self::SEPA_CREDIT_TRANSFER => 'SEPA-Überweisung',
             self::SEPA_DIRECT_DEBIT => 'SEPA-Lastschrift',
+            self::ONLINE_PAYMENT_SERVICE => 'Online-Zahlungsdienst',
             self::ONLINE_PAYMENT => 'Online-Zahlung',
         };
     }

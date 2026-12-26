@@ -16,6 +16,7 @@ use CommonToolkit\Helper\FileSystem\File;
 use ERechnungToolkit\Entities\Document;
 use ERechnungToolkit\Exceptions\{MalformedXmlException, UnsupportedCodeException, UnsupportedFormatException};
 use ERRORToolkit\Traits\ErrorLog;
+use RuntimeException;
 use Throwable;
 
 /**
@@ -46,8 +47,18 @@ final class ZugferdPdfParser {
     private array $notices = [];
 
     /**
+     * @param int|null $maxAttachmentBytes Grenze je eingebettetem Anhang, siehe {@see ERechnungParser::__construct()}
+     * @param int|null $maxAttachments Grenze der eingebetteten Anhänge
+     */
+    public function __construct(
+        private readonly ?int $maxAttachmentBytes = ERechnungParser::DEFAULT_MAX_ATTACHMENT_BYTES,
+        private readonly ?int $maxAttachments = ERechnungParser::DEFAULT_MAX_ATTACHMENTS,
+    ) {}
+
+    /**
      * Hinweise des letzten Laufs: die des {@see ERechnungParser::getNotices()}
-     * und der Grund, wenn ein nicht abbildbarer Code das Lesen verhindert hat.
+     * und der Grund, wenn ein nicht abbildbarer Code oder ein fehlendes
+     * Rechnungsdatum das Lesen verhindert hat.
      *
      * @return list<string>
      */
@@ -196,7 +207,7 @@ final class ZugferdPdfParser {
      */
     public function parseXml(string $xml): ?Document {
         $this->notices = [];
-        $parser = new ERechnungParser;
+        $parser = new ERechnungParser($this->maxAttachmentBytes, $this->maxAttachments);
 
         try {
             $document = $parser->parse($xml);
@@ -210,6 +221,11 @@ final class ZugferdPdfParser {
         } catch (UnsupportedFormatException|MalformedXmlException $e) {
             // Eingangskanäle liefern auch PDFs mit fremder oder kaputter XML unter Rechnungs-Dateinamen — kein Fehler, kein Stacktrace.
             return $this->logWarningAndReturn(null, 'Embedded XML is not a supported E-Rechnung format', ['error' => $e->getMessage()]);
+        } catch (RuntimeException $e) {
+            // Der Leser nennt die Stelle, an der eine Pflichtangabe fehlt.
+            $this->notices = [$e->getMessage()];
+
+            return $this->logWarningAndReturn(null, 'Embedded invoice lacks a mandatory value', ['error' => $e->getMessage()]);
         } catch (Throwable $e) {
             return $this->logErrorAndReturn(null, 'Failed to parse ZUGFeRD XML', [
                 'error' => $e->getMessage(),

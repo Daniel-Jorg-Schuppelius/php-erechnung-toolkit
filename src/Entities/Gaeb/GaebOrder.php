@@ -30,6 +30,7 @@ use ERechnungToolkit\Enums\GaebPhase;
 final class GaebOrder {
     /**
      * @param list<GaebOrderItem> $items
+     * @param list<string> $warnings Hinweise des Lesers, etwa zur Währung
      */
     public function __construct(
         private readonly string $deliveryDate,
@@ -46,6 +47,7 @@ final class GaebOrder {
         private readonly ?string $orderNo = null,
         private readonly ?GaebPhase $phase = null,
         private readonly ?string $date = null,
+        private readonly array $warnings = [],
     ) {}
 
     /**
@@ -112,5 +114,14 @@ final class GaebOrder {
 
     public function getVatRate(): ?string {
         return $this->vatRate;
+    }
+
+    /**
+     * Was der Leser nicht deuten konnte, etwa eine unbekannte Währung.
+     *
+     * @return list<string>
+     */
+    public function getWarnings(): array {
+        return $this->warnings;
     }
 }

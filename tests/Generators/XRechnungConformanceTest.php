@@ -15,7 +15,7 @@ namespace Tests\Generators;
 use DateTimeImmutable;
 use ERechnungToolkit\Builders\ERechnungDocumentBuilder;
 use ERechnungToolkit\Entities\Document;
-use ERechnungToolkit\Enums\{ERechnungProfile, PaymentMeansCode};
+use ERechnungToolkit\Enums\{ERechnungProfile, InvoiceType, PaymentMeansCode};
 use ERechnungToolkit\Generators\ERechnungGenerator;
 use ERechnungToolkit\Validators\KositValidator;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -81,6 +81,10 @@ class XRechnungConformanceTest extends BaseTestCase {
             'Rechnung CII' => ['cii', 'invoice'],
             'Gutschrift UBL' => ['ubl', 'credit'],
             'Gutschrift CII' => ['cii', 'credit'],
+            'Selbst ausgestellte Rechnung UBL' => ['ubl', 'self-billed'],
+            'Selbst ausgestellte Rechnung CII' => ['cii', 'self-billed'],
+            'Schlussrechnung Bau UBL' => ['ubl', 'construction'],
+            'Schlussrechnung Bau CII' => ['cii', 'construction'],
             'Kleinunternehmer UBL' => ['ubl', 'small'],
             'Kleinunternehmer CII' => ['cii', 'small'],
             'Unterlagen UBL' => ['ubl', 'supporting'],
@@ -112,6 +116,8 @@ class XRechnungConformanceTest extends BaseTestCase {
 
         $document = match ($kind) {
             'credit' => $this->fullXRechnung(creditNote: true),
+            'self-billed' => $this->fullXRechnung(type: InvoiceType::SELF_BILLED_INVOICE),
+            'construction' => $this->fullXRechnung(type: InvoiceType::FINAL_CONSTRUCTION_INVOICE),
             'small' => $this->smallBusinessXRechnung(),
             'supporting' => $this->supportingDocumentXRechnung(),
             'supporting-credit' => $this->supportingDocumentXRechnung(creditNote: true),

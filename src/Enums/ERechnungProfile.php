@@ -165,6 +165,22 @@ enum ERechnungProfile: string {
     }
 
     /**
+     * Whether the profile carries payee (BG-10) and direct debit (BG-19); from BASIC WL on.
+     */
+    public function supportsPayment(): bool {
+        return $this->successor() !== self::MINIMUM;
+    }
+
+    /**
+     * Whether the profile carries every element of EN 16931, among them tax point
+     * date (BT-7), project (BT-11), rounding amount (BT-114) and the accounting
+     * reference of a line (BT-133). The Factur-X schemas below EN 16931 lack them.
+     */
+    public function supportsFullModel(): bool {
+        return !in_array($this->successor(), [self::MINIMUM, self::BASIC_WL, self::BASIC], true);
+    }
+
+    /**
      * Checks if this profile is XRechnung compliant.
      */
     public function isXRechnung(): bool {

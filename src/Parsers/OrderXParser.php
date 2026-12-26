@@ -15,17 +15,15 @@ namespace ERechnungToolkit\Parsers;
 use CommonToolkit\Enums\CurrencyCode;
 use CommonToolkit\Helper\FileSystem\File;
 use CommonToolkit\ValueObjects\Money;
-use DateTimeImmutable;
 use DOMDocument;
 use DOMElement;
 use DOMNode;
 use DOMXPath;
 use ERechnungToolkit\Entities\{Order, OrderLine, Party, PostalAddress};
 use ERechnungToolkit\Enums\{OrderProfile, UnitCode};
-use ERechnungToolkit\Helper\{DecimalText, LineAmountCalculator};
+use ERechnungToolkit\Helper\DecimalText;
 use ERechnungToolkit\Traits\{CodeReadingTrait, ForeignXmlTrait};
 use ERRORToolkit\Traits\ErrorLog;
-use Exception;
 use InvalidArgumentException;
 use RuntimeException;
 
@@ -87,9 +85,10 @@ final class OrderXParser {
         $settlement = "{$tx}/ram:ApplicableHeaderTradeSettlement";
 
         $id = $this->getValue("{$root}/rsm:ExchangedDocument/ram:ID") ?? '';
-        $issueDate = $this->parseDate(
-            $this->getValue("{$root}/rsm:ExchangedDocument/ram:IssueDateTime/udt:DateTimeString")
-        ) ?? new DateTimeImmutable('today');
+        $issueDate = $this->readRequiredDate(
+            $this->getValue("{$root}/rsm:ExchangedDocument/ram:IssueDateTime/udt:DateTimeString"),
+            'ram:IssueDateTime'
+        );
 
         $currency = $this->readCurrency($this->getValue("{$settlement}/ram:OrderCurrencyCode"), 'ram:OrderCurrencyCode');
 
@@ -105,8 +104,9 @@ final class OrderXParser {
             profile: OrderProfile::PEPPOL_ORDER_ONLY,
             buyerReference: $this->getValue("{$agreement}/ram:BuyerReference"),
             contractReference: $this->getValue("{$agreement}/ram:ContractReferencedDocument/ram:IssuerAssignedID"),
-            requestedDeliveryStartDate: $this->parseDate(
-                $this->getValue("{$tx}/ram:ApplicableHeaderTradeDelivery/ram:RequestedDeliverySupplyChainEvent/ram:OccurrenceDateTime/udt:DateTimeString")
+            requestedDeliveryStartDate: $this->readDate(
+                $this->getValue("{$tx}/ram:ApplicableHeaderTradeDelivery/ram:RequestedDeliverySupplyChainEvent/ram:OccurrenceDateTime/udt:DateTimeString"),
+                'ram:OccurrenceDateTime'
             )
         );
 
@@ -184,7 +184,8 @@ final class OrderXParser {
         $standardItemId = $this->getNodeValue($node, 'ram:SpecifiedTradeProduct/ram:GlobalID');
 
         $netPrice = 'ram:SpecifiedLineTradeAgreement/ram:NetPriceProductTradePrice';
-        $unitPrice = LineAmountCalculator::unitPriceOrNull($this->getNodeValue($node, "{$netPrice}/ram:ChargeAmount"), $currency)
+        // Eine Bestellung darf ohne Preise kommen; gemeldet wird nur, was nicht lesbar ist.
+        $unitPrice = $this->readUnitPriceOrNull($this->getNodeValue($node, "{$netPrice}/ram:ChargeAmount"), $currency, "Position {$id}: ram:ChargeAmount")
             ?? Money::zero($currency);
 
         $qtyNodes = $this->xpath->query('ram:SpecifiedLineTradeDelivery/ram:RequestedQuantity', $node);
@@ -192,13 +193,14 @@ final class OrderXParser {
         $quantity = $this->readQuantity($this->getNodeValue($node, 'ram:SpecifiedLineTradeDelivery/ram:RequestedQuantity'), $id);
         $unitCode = $qtyNode instanceof DOMElement ? $this->readUnitCode($qtyNode->getAttribute('unitCode'), $id) : UnitCode::PIECE;
 
-        $netAmount = Money::ofNullable($this->getNodeValue(
-            $node,
-            'ram:SpecifiedLineTradeSettlement/ram:SpecifiedTradeSettlementLineMonetarySummation/ram:LineTotalAmount'
-        ), $currency) ?? Money::zero($currency);
+        $netAmount = $this->readAmountOrNull(
+            $this->getNodeValue($node, 'ram:SpecifiedLineTradeSettlement/ram:SpecifiedTradeSettlementLineMonetarySummation/ram:LineTotalAmount'),
+            $currency,
+            "Position {$id}: ram:LineTotalAmount"
+        ) ?? Money::zero($currency);
 
         $categoryCode = $this->getNodeValue($node, 'ram:SpecifiedLineTradeSettlement/ram:ApplicableTradeTax/ram:CategoryCode');
-        $percentValue = $this->getNodeValue($node, 'ram:SpecifiedLineTradeSettlement/ram:ApplicableTradeTax/ram:RateApplicablePercent');
+        $percent = $this->getNodeValue($node, 'ram:SpecifiedLineTradeSettlement/ram:ApplicableTradeTax/ram:RateApplicablePercent');
 
         return new OrderLine(
             id: $id,
@@ -212,7 +214,7 @@ final class OrderXParser {
             buyersItemId: $buyersItemId,
             standardItemId: $standardItemId,
             taxCategory: (string) $categoryCode !== '' ? $this->readTaxCategory((string) $categoryCode, "Position {$id}") : null,
-            taxPercent: $percentValue !== null ? (float) $percentValue : null,
+            taxPercent: $this->readPercentOrNull($percent, "Position {$id}: Steuersatz"),
             baseQuantity: DecimalText::parseBaseQuantity($this->getNodeValue($node, "{$netPrice}/ram:BasisQuantity"))
         );
     }
@@ -233,16 +235,5 @@ final class OrderXParser {
         }
         $found = $nodes->item(0);
         return $found instanceof DOMNode ? trim($found->textContent) : null;
-    }
-
-    private function parseDate(?string $value): ?DateTimeImmutable {
-        if ($value === null) {
-            return null;
-        }
-        try {
-            return DateTimeImmutable::createFromFormat('Ymd', $value) ?: new DateTimeImmutable($value);
-        } catch (Exception) {
-            return null;
-        }
     }
 }

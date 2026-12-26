@@ -14,6 +14,7 @@ namespace ERechnungToolkit\Validators;
 
 use CommonToolkit\Helper\FileSystem\{File, Folder};
 use ERechnungToolkit\Exceptions\MalformedXmlException;
+use ERechnungToolkit\Helper\Gaeb\GaebXml;
 use ERechnungToolkit\Helper\XmlLoader;
 use ERRORToolkit\Traits\ErrorLog;
 
@@ -148,7 +149,7 @@ final class GaebSchemaValidator {
             return $phase;
         }
 
-        return str_contains($xml, '<ElePart') ? "{$phase}.1" : "{$phase}.2";
+        return str_contains(GaebXml::withoutPrefix($xml), '<ElePart') ? "{$phase}.1" : "{$phase}.2";
     }
 
     /**
@@ -311,12 +312,12 @@ final class GaebSchemaValidator {
 
     /** Phase einer 3.1-Datei: sie steht dort ausschließlich im Element `DP`. */
     private function legacyPhase(string $xml): ?string {
-        return preg_match('#<DP>\s*([0-9A-Za-z]+)\s*</DP>#', $xml, $matches) === 1 ? $matches[1] : null;
+        return preg_match('#<DP>\s*([0-9A-Za-z]+)\s*</DP>#', GaebXml::withoutPrefix($xml), $matches) === 1 ? $matches[1] : null;
     }
 
     /** Ausgabe des Dokuments (`VersDate`); sie entscheidet in 3.1 über das Schema. */
     private function documentEdition(string $xml): ?string {
-        return preg_match('#<VersDate>\s*(\d{4}-\d{2})\s*</VersDate>#', $xml, $matches) === 1 ? $matches[1] : null;
+        return preg_match('#<VersDate>\s*(\d{4}-\d{2})\s*</VersDate>#', GaebXml::withoutPrefix($xml), $matches) === 1 ? $matches[1] : null;
     }
 
     /**

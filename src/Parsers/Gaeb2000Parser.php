@@ -17,7 +17,7 @@ use CommonToolkit\Helper\Data\NumberHelper;
 use CommonToolkit\ValueObjects\Money;
 use ERechnungToolkit\Entities\Gaeb\{GaebBoq, GaebItem, GaebSection, GaebSubDescription};
 use ERechnungToolkit\Enums\GaebItemType;
-use ERechnungToolkit\Helper\Gaeb\{Gaeb2000Object, GaebOrdinalMask, GaebRtf};
+use ERechnungToolkit\Helper\Gaeb\{Gaeb2000Object, GaebOrdinalMask, GaebRtf, GaebXml};
 use InvalidArgumentException;
 
 /**
@@ -306,9 +306,7 @@ final class Gaeb2000Parser {
     }
 
     private function currency(string $content): CurrencyCode {
-        $code = $this->field($content, 'Wae');
-
-        return $code === null ? CurrencyCode::Euro : (CurrencyCode::tryFrom(strtoupper($code)) ?? CurrencyCode::Euro);
+        return GaebXml::currency($this->field($content, 'Wae'), preg_match('/\[(?:EP|GB)\]/', $content) === 1, $this->warnings);
     }
 
     private function field(string $content, string $tag): ?string {

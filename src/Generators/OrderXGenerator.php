@@ -17,7 +17,7 @@ use DOMDocument;
 use DOMElement;
 use ERechnungToolkit\Entities\{AllowanceCharge, Order, OrderLine, Party};
 use ERechnungToolkit\Enums\{OrderXProfile, UnitCode};
-use ERechnungToolkit\Helper\DecimalText;
+use ERechnungToolkit\Helper\{DecimalText, XmlText};
 use ERRORToolkit\Traits\ErrorLog;
 use RuntimeException;
 
@@ -398,13 +398,13 @@ final class OrderXGenerator {
     }
 
     private function ram(DOMDocument $dom, DOMElement $parent, string $name, string $value): DOMElement {
-        $elem = $dom->createElementNS(self::RAM_NS, $name, htmlspecialchars($value, ENT_XML1, 'UTF-8'));
+        $elem = $dom->createElementNS(self::RAM_NS, $name, XmlText::escape($value));
         $parent->appendChild($elem);
         return $elem;
     }
 
     private function udt(DOMDocument $dom, DOMElement $parent, string $name, string $value): DOMElement {
-        $elem = $dom->createElementNS(self::UDT_NS, $name, htmlspecialchars($value, ENT_XML1, 'UTF-8'));
+        $elem = $dom->createElementNS(self::UDT_NS, $name, XmlText::escape($value));
         $parent->appendChild($elem);
         return $elem;
     }

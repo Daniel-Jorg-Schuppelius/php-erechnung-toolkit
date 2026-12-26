@@ -12,7 +12,6 @@ declare(strict_types=1);
 
 namespace ERechnungToolkit\Parsers;
 
-use DateTimeImmutable;
 use DOMElement;
 use ERechnungToolkit\Entities\{DespatchAdvice, DespatchLine};
 use ERechnungToolkit\Enums\DespatchAdviceProfile;
@@ -41,7 +40,7 @@ final class OpenTransDispatchNotificationParser {
 
         $advice = new DespatchAdvice(
             id: $this->getValue("{$info}/ot:DISPATCHNOTIFICATION_ID") ?? '',
-            issueDate: $this->getDate("{$info}/ot:DISPATCHNOTIFICATION_DATE") ?? new DateTimeImmutable('now'),
+            issueDate: $this->getDocumentDate("{$info}/ot:DISPATCHNOTIFICATION_DATE", 'DISPATCHNOTIFICATION_DATE'),
             despatchSupplierParty: $this->readParty("{$info}/ot:PARTIES", 'supplier'),
             deliveryCustomerParty: $customer,
             profile: DespatchAdviceProfile::OPENTRANS_DISPATCHNOTIFICATION,

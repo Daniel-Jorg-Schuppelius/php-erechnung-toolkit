@@ -13,6 +13,7 @@ declare(strict_types=1);
 namespace ERechnungToolkit\Parsers;
 
 use CommonToolkit\Enums\CurrencyCode;
+use CommonToolkit\Helper\Data\StringHelper;
 use CommonToolkit\Helper\FileSystem\File;
 use CommonToolkit\ValueObjects\Money;
 use DateTimeImmutable;
@@ -20,13 +21,12 @@ use DOMDocument;
 use DOMElement;
 use DOMNode;
 use DOMXPath;
-use ERechnungToolkit\Entities\{AllowanceCharge, Document, InvoiceLine, MonetaryTotal, Party, PaymentTerms, Period, PostalAddress, SupportingDocument, TaxSubtotal, TaxTotal};
-use ERechnungToolkit\Enums\{AllowanceChargeReasonCode, ERechnungProfile, InvoiceType, PaymentMeansCode, TaxCategory, UnitCode};
+use ERechnungToolkit\Entities\{AllowanceCharge, DirectDebit, Document, InvoiceLine, MonetaryTotal, Party, PaymentInstruction, PaymentTerms, Period, PostalAddress, SupportingDocument, TaxSubtotal, TaxTotal};
+use ERechnungToolkit\Enums\{AllowanceChargeReasonCode, AttachmentMimeCode, ERechnungProfile, InvoiceType, PaymentMeansCode, TaxCategory, UnitCode};
 use ERechnungToolkit\Exceptions\UnsupportedFormatException;
-use ERechnungToolkit\Helper\{DecimalText, LineAmountCalculator};
+use ERechnungToolkit\Helper\DecimalText;
 use ERechnungToolkit\Traits\{CodeReadingTrait, ForeignXmlTrait};
 use ERRORToolkit\Traits\ErrorLog;
-use Exception;
 use InvalidArgumentException;
 use RuntimeException;
 
@@ -42,6 +42,15 @@ final class ERechnungParser {
     use CodeReadingTrait;
     use ErrorLog;
     use ForeignXmlTrait;
+
+    /** Vorgabe je eingebettetem Anhang (dekodiert) */
+    public const DEFAULT_MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024;
+
+    /** Vorgabe der eingebetteten Anhänge je Beleg */
+    public const DEFAULT_MAX_ATTACHMENTS = 100;
+
+    /** Kennung einer Partei (BT-29, BT-46, BT-60); mit dem Schema SEPA steht dort die Gläubiger-ID (BT-90). */
+    private const UBL_PARTY_IDENTIFIER = "/cac:PartyIdentification/cbc:ID[not(@schemeID='SEPA')]";
 
     private const UBL_NS = 'urn:oasis:names:specification:ubl:schema:xsd:Invoice-2';
     private const UBL_CN_NS = 'urn:oasis:names:specification:ubl:schema:xsd:CreditNote-2';
@@ -109,12 +118,12 @@ final class ERechnungParser {
     private int $embeddedAttachments = 0;
 
     /**
-     * @param int|null $maxAttachmentBytes Obergrenze je eingebettetem Anhang (dekodiert); größere bleiben ohne Inhalt
-     * @param int|null $maxAttachments Obergrenze der eingebetteten Anhänge; weitere bleiben ohne Inhalt
+     * @param int|null $maxAttachmentBytes Obergrenze je eingebettetem Anhang (dekodiert); größere bleiben ohne Inhalt, null hebt die Grenze auf
+     * @param int|null $maxAttachments Obergrenze der eingebetteten Anhänge; weitere bleiben ohne Inhalt, null hebt die Grenze auf
      */
     public function __construct(
-        private readonly ?int $maxAttachmentBytes = null,
-        private readonly ?int $maxAttachments = null,
+        private readonly ?int $maxAttachmentBytes = self::DEFAULT_MAX_ATTACHMENT_BYTES,
+        private readonly ?int $maxAttachments = self::DEFAULT_MAX_ATTACHMENTS,
     ) {}
 
     /** @var array<string, string> */
@@ -225,16 +234,14 @@ final class ERechnungParser {
 
         // Basic fields
         $id = $this->getUblValue("{$root}/cbc:ID") ?? '';
-        $issueDateStr = $this->getUblValue("{$root}/cbc:IssueDate");
-        if ($issueDateStr === null) {
-            $this->logErrorAndThrow(RuntimeException::class, 'Missing required cbc:IssueDate');
-        }
-        $issueDate = new DateTimeImmutable($issueDateStr);
+        $issueDate = $this->readRequiredDate($this->getUblValue("{$root}/cbc:IssueDate"), 'cbc:IssueDate');
 
-        $typeCode = $this->isCreditNote
-            ? $this->getUblValue("{$root}/cbc:CreditNoteTypeCode")
-            : $this->getUblValue("{$root}/cbc:InvoiceTypeCode");
-        $invoiceType = InvoiceType::fromCode($typeCode ?? '') ?? InvoiceType::INVOICE;
+        $typeField = $this->isCreditNote ? 'cbc:CreditNoteTypeCode' : 'cbc:InvoiceTypeCode';
+        $typeCode = (string) $this->getUblValue("{$root}/{$typeField}");
+        $invoiceType = $this->invoiceType($typeCode, $typeField);
+        if ($invoiceType->isCredit() !== $this->isCreditNote) {
+            $this->notices[] = "Rechnungsart ({$typeField}) passt nicht zum Wurzelelement, nach dem Code gelesen.";
+        }
 
         $currency = $this->readCurrency($this->getUblValue("{$root}/cbc:DocumentCurrencyCode"), 'cbc:DocumentCurrencyCode', [
             $this->attribute($this->firstNode("{$root}/cac:LegalMonetaryTotal/cbc:PayableAmount"), 'currencyID'),
@@ -244,17 +251,14 @@ final class ERechnungParser {
         $profileId = $this->getUblValue("{$root}/cbc:CustomizationID");
         $profile = $this->detectProfile($profileId);
 
-        // Seller
-        $seller = $this->parseUblParty("{$root}/cac:AccountingSupplierParty/cac:Party");
-
-        // Zahlungsverbindung (BG-17): PayeeFinancialAccount -> Seller-Bankdaten.
-        $iban = $this->getUblValue("{$root}/cac:PaymentMeans/cac:PayeeFinancialAccount/cbc:ID");
-        if ($iban !== null && $iban !== '') {
-            $seller = $seller->withBankingInfo(
-                $iban,
-                $this->getUblValue("{$root}/cac:PaymentMeans/cac:PayeeFinancialAccount/cac:FinancialInstitutionBranch/cbc:ID")
-            );
-        }
+        // Verkäufer (BG-4), Zahlungsempfänger (BG-10) und Zahlungsanweisungen (BG-16)
+        $payee = $this->parseUblPayee("{$root}/cac:PayeeParty");
+        $instructions = $this->parseUblPaymentInstructions("{$root}/cac:PaymentMeans");
+        [$seller, $payee] = $this->withPaymentAccount(
+            $this->parseUblParty("{$root}/cac:AccountingSupplierParty/cac:Party"),
+            $payee,
+            $instructions
+        );
 
         // Buyer
         $buyer = $this->parseUblParty("{$root}/cac:AccountingCustomerParty/cac:Party");
@@ -275,12 +279,19 @@ final class ERechnungParser {
             contractReference: $this->getUblValue("{$root}/cac:ContractDocumentReference/cbc:ID"),
             projectReference: $this->getUblValue("{$root}/cac:ProjectReference/cbc:ID")
                 ?? $this->getUblValue("{$root}/cac:AdditionalDocumentReference[cbc:DocumentTypeCode='50']/cbc:ID"),
-            paymentMeansCode: $this->parsePaymentMeansCode("{$root}/cac:PaymentMeans/cbc:PaymentMeansCode"),
+            paymentMeansCode: $this->paymentMeansCode($instructions),
             paymentTerms: $this->parseUblPaymentTerms("{$root}/cac:PaymentTerms"),
+            payee: $payee,
             deliveryParty: $this->parseUblDeliveryParty("{$root}/cac:Delivery"),
             deliveryDate: $this->getUblDate("{$root}/cac:Delivery/cbc:ActualDeliveryDate"),
-            precedingInvoiceReference: $this->getUblValue("{$root}/cac:BillingReference/cac:InvoiceDocumentReference/cbc:ID")
+            precedingInvoiceReference: $this->getUblValue("{$root}/cac:BillingReference/cac:InvoiceDocumentReference/cbc:ID"),
+            invoiceTypeCode: $typeCode !== '' ? $typeCode : null
         );
+        $this->addPayment($document, $instructions, new DirectDebit(
+            StringHelper::trimToNull($this->getUblValue("{$root}/cac:PaymentMeans/cac:PaymentMandate/cbc:ID")),
+            StringHelper::trimToNull($this->getUblValue("({$root}/cac:PayeeParty | {$root}/cac:AccountingSupplierParty/cac:Party)/cac:PartyIdentification/cbc:ID[@schemeID='SEPA']")),
+            StringHelper::trimToNull($this->getUblValue("{$root}/cac:PaymentMeans/cac:PaymentMandate/cac:PayerFinancialAccount/cbc:ID"))
+        ));
 
         // Verwendungszweck (BT-83).
         $paymentId = $this->getUblValue("{$root}/cac:PaymentMeans/cbc:PaymentID");
@@ -338,14 +349,10 @@ final class ERechnungParser {
         // Basic fields
         $id = $this->getCiiValue("{$header}/ram:ID") ?? '';
 
-        $issueDateStr = $this->getCiiValue("{$header}/ram:IssueDateTime/udt:DateTimeString");
-        $issueDate = $this->parseCiiDate($issueDateStr);
-        if ($issueDate === null) {
-            $this->logErrorAndThrow(RuntimeException::class, 'Missing or invalid ram:IssueDateTime');
-        }
+        $issueDate = $this->readRequiredDate($this->getCiiValue("{$header}/ram:IssueDateTime/udt:DateTimeString"), 'ram:IssueDateTime');
 
-        $typeCode = $this->getCiiValue("{$header}/ram:TypeCode");
-        $invoiceType = InvoiceType::fromCode($typeCode ?? '') ?? InvoiceType::INVOICE;
+        $typeCode = (string) $this->getCiiValue("{$header}/ram:TypeCode");
+        $invoiceType = $this->invoiceType($typeCode, 'ram:TypeCode');
         $this->isCreditNote = $invoiceType->isCredit();
 
         $profileId = $this->getCiiValue("{$root}/{$p['context']}/ram:GuidelineSpecifiedDocumentContextParameter/ram:ID");
@@ -356,32 +363,20 @@ final class ERechnungParser {
             $this->attribute($this->firstNode("{$settlement}/{$this->cii['summation']}/ram:GrandTotalAmount"), 'currencyID'),
         ]);
 
-        // Seller
-        $seller = $this->parseCiiParty("{$agreement}/ram:SellerTradeParty");
-
-        // Zahlungsverbindung (BG-17): PayeePartyCreditorFinancialAccount -> Seller-Bankdaten.
-        $iban = $this->getCiiValue("{$settlement}/ram:SpecifiedTradeSettlementPaymentMeans/ram:PayeePartyCreditorFinancialAccount/ram:IBANID");
-        if ($iban !== null && $iban !== '') {
-            $seller = $seller->withBankingInfo(
-                $iban,
-                $this->getCiiValue("{$settlement}/ram:SpecifiedTradeSettlementPaymentMeans/ram:PayeeSpecifiedCreditorFinancialInstitution/ram:BICID")
-            );
-        }
+        // Verkäufer (BG-4), Zahlungsempfänger (BG-10) und Zahlungsanweisungen (BG-16)
+        $payee = $this->parseCiiPayee("{$settlement}/ram:PayeeTradeParty");
+        $instructions = $this->parseCiiPaymentInstructions("{$settlement}/ram:SpecifiedTradeSettlementPaymentMeans");
+        [$seller, $payee] = $this->withPaymentAccount(
+            $this->parseCiiParty("{$agreement}/ram:SellerTradeParty"),
+            $payee,
+            $instructions
+        );
 
         // Buyer
         $buyer = $this->parseCiiParty("{$agreement}/ram:BuyerTradeParty");
 
-        // Payment means
-        $paymentCode = $this->getCiiValue("{$settlement}/ram:SpecifiedTradeSettlementPaymentMeans/ram:TypeCode");
-
-        // Due date
-        $dueDateStr = $this->getCiiValue("{$settlement}/ram:SpecifiedTradePaymentTerms/ram:DueDateDateTime/udt:DateTimeString");
-
         // Zahlungsbedingungen (BT-20) inkl. Skonto aus der BR-DE-18-Note.
         $paymentTermsNote = $this->getCiiValue("{$settlement}/ram:SpecifiedTradePaymentTerms/ram:Description");
-
-        // Delivery date
-        $deliveryDateStr = $this->getCiiValue("{$transaction}/{$p['delivery']}/ram:ActualDeliverySupplyChainEvent/ram:OccurrenceDateTime/udt:DateTimeString");
 
         // Create document
         $document = new Document(
@@ -392,16 +387,25 @@ final class ERechnungParser {
             buyer: $buyer,
             currency: $currency,
             profile: $profile,
-            dueDate: $dueDateStr ? $this->parseCiiDate($dueDateStr) : null,
+            dueDate: $this->getCiiDate("{$settlement}/ram:SpecifiedTradePaymentTerms/ram:DueDateDateTime/udt:DateTimeString"),
+            taxPointDate: $this->getCiiDate("{$settlement}/ram:ApplicableTradeTax/ram:TaxPointDate/udt:DateString"),
             buyerReference: $this->getCiiValue("{$agreement}/ram:BuyerReference"),
             orderReference: $this->getCiiValue("{$agreement}/ram:BuyerOrderReferencedDocument/{$p['referenceId']}"),
             contractReference: $this->getCiiValue("{$agreement}/ram:ContractReferencedDocument/{$p['referenceId']}"),
-            paymentMeansCode: $paymentCode ? PaymentMeansCode::fromCode($paymentCode) : null,
+            projectReference: $this->getCiiValue("{$agreement}/ram:SpecifiedProcuringProject/ram:ID"),
+            paymentMeansCode: $this->paymentMeansCode($instructions),
             paymentTerms: $paymentTermsNote !== null ? $this->paymentTermsFromNote($paymentTermsNote) : null,
+            payee: $payee,
             deliveryParty: $this->parseCiiShipToParty("{$transaction}/{$p['delivery']}/ram:ShipToTradeParty"),
-            deliveryDate: $deliveryDateStr ? $this->parseCiiDate($deliveryDateStr) : null,
-            precedingInvoiceReference: $this->getCiiValue("{$settlement}/ram:InvoiceReferencedDocument/{$p['referenceId']}")
+            deliveryDate: $this->getCiiDate("{$transaction}/{$p['delivery']}/ram:ActualDeliverySupplyChainEvent/ram:OccurrenceDateTime/udt:DateTimeString"),
+            precedingInvoiceReference: $this->getCiiValue("{$settlement}/ram:InvoiceReferencedDocument/{$p['referenceId']}"),
+            invoiceTypeCode: $typeCode !== '' ? $typeCode : null
         );
+        $this->addPayment($document, $instructions, new DirectDebit(
+            StringHelper::trimToNull($this->getCiiValue("{$settlement}/ram:SpecifiedTradePaymentTerms/ram:DirectDebitMandateID")),
+            StringHelper::trimToNull($this->getCiiValue("{$settlement}/ram:CreditorReferenceID")),
+            StringHelper::trimToNull($this->getCiiValue("{$settlement}/ram:SpecifiedTradeSettlementPaymentMeans/ram:PayerPartyDebtorFinancialAccount/ram:IBANID"))
+        ));
 
         // Verwendungszweck (BT-83).
         $paymentReference = $this->getCiiValue("{$settlement}/ram:PaymentReference");
@@ -495,15 +499,7 @@ final class ERechnungParser {
     }
 
     private function getUblDate(string $xpath): ?DateTimeImmutable {
-        $value = $this->getUblValue($xpath);
-        if ($value === null) {
-            return null;
-        }
-        try {
-            return new DateTimeImmutable($value);
-        } catch (Exception) {
-            return null;
-        }
+        return $this->readDate($this->getUblValue($xpath), $this->fieldName($xpath));
     }
 
     private function parseUblParty(string $xpath): Party {
@@ -520,9 +516,7 @@ final class ERechnungParser {
         $taxId = $this->getUblValue("{$xpath}/cac:PartyTaxScheme[cac:TaxScheme/cbc:ID!='VAT']/cbc:CompanyID");
         $legalRegistrationNode = $this->firstNode("{$xpath}/cac:PartyLegalEntity/cbc:CompanyID");
 
-        $identifier = $this->getUblValue("{$xpath}/cac:PartyIdentification/cbc:ID");
-        $identifierNode = $this->firstNode("{$xpath}/cac:PartyIdentification/cbc:ID");
-        $identifierScheme = $identifierNode instanceof \DOMElement ? ($identifierNode->getAttribute('schemeID') ?: null) : null;
+        $identifierNode = $this->firstNode($xpath . self::UBL_PARTY_IDENTIFIER);
 
         $endpointId = $this->getUblValue("{$xpath}/cbc:EndpointID");
         $endpointScheme = null;
@@ -540,8 +534,8 @@ final class ERechnungParser {
             postalAddress: $address,
             vatId: $vatId,
             taxRegistrationId: $taxId,
-            legalEntityId: $identifier,
-            legalEntityScheme: $identifierScheme,
+            legalEntityId: $identifierNode !== null ? trim($identifierNode->textContent) : null,
+            legalEntityScheme: $this->attribute($identifierNode, 'schemeID'),
             endpointId: $endpointId,
             endpointScheme: $endpointScheme,
             contactName: $contactName,
@@ -550,6 +544,31 @@ final class ERechnungParser {
             legalRegistrationId: $legalRegistrationNode !== null ? trim($legalRegistrationNode->textContent) : null,
             legalRegistrationScheme: $this->attribute($legalRegistrationNode, 'schemeID')
         );
+    }
+
+    /**
+     * Zahlungsempfänger (BG-10): Name (BT-59), Kennung (BT-60) und Registernummer (BT-61).
+     */
+    private function parseUblPayee(string $xpath): ?Party {
+        return $this->payee(
+            $this->getUblValue("{$xpath}/cac:PartyName/cbc:Name"),
+            $this->firstNode($xpath . self::UBL_PARTY_IDENTIFIER),
+            $this->firstNode("{$xpath}/cac:PartyLegalEntity/cbc:CompanyID")
+        );
+    }
+
+    /**
+     * Zahlungsanweisungen (BG-16): IBAN und BIC gehören je Block zusammen.
+     *
+     * @return list<PaymentInstruction>
+     */
+    private function parseUblPaymentInstructions(string $xpath): array {
+        return array_map(fn (DOMNode $node): PaymentInstruction => new PaymentInstruction(
+            trim((string) $this->firstText('cbc:PaymentMeansCode', $node)),
+            StringHelper::trimToNull($this->firstText('cac:PayeeFinancialAccount/cbc:ID', $node)),
+            StringHelper::trimToNull($this->firstText('cac:PayeeFinancialAccount/cac:FinancialInstitutionBranch/cbc:ID', $node)),
+            StringHelper::trimToNull($this->firstText('cac:PayeeFinancialAccount/cbc:Name', $node))
+        ), $this->nodes($xpath));
     }
 
     /**
@@ -590,13 +609,7 @@ final class ERechnungParser {
     }
 
     private function parseUblAllowanceCharge(DOMElement $node, CurrencyCode $currency): AllowanceCharge {
-        $chargeIndicator = $this->getNodeValue($node, 'cbc:ChargeIndicator') === 'true';
-        $amount = $this->getNodeValue($node, 'cbc:Amount');
-
         $reasonCode = $this->getNodeValue($node, 'cbc:AllowanceChargeReasonCode');
-        $reason = $this->getNodeValue($node, 'cbc:AllowanceChargeReason');
-        $percentage = $this->getNodeValue($node, 'cbc:MultiplierFactorNumeric');
-        $baseAmount = $this->getNodeValue($node, 'cbc:BaseAmount');
 
         $taxCategoryCode = null;
         $taxPercent = null;
@@ -608,14 +621,14 @@ final class ERechnungParser {
         }
 
         return new AllowanceCharge(
-            chargeIndicator: $chargeIndicator,
-            amount: $this->money($amount, $currency),
+            chargeIndicator: $this->isCharge($this->getNodeValue($node, 'cbc:ChargeIndicator')),
+            amount: $this->readAmount($this->getNodeValue($node, 'cbc:Amount'), $currency, 'Rabatt oder Zuschlag: cbc:Amount'),
             reasonCode: $reasonCode ? AllowanceChargeReasonCode::tryFrom($reasonCode) : null,
-            reason: $reason,
-            baseAmount: Money::ofNullable($baseAmount, $currency),
-            percentage: $percentage !== null ? (float) $percentage : null,
+            reason: $this->getNodeValue($node, 'cbc:AllowanceChargeReason'),
+            baseAmount: $this->readAmountOrNull($this->getNodeValue($node, 'cbc:BaseAmount'), $currency, 'Rabatt oder Zuschlag: cbc:BaseAmount'),
+            percentage: $this->readPercentOrNull($this->getNodeValue($node, 'cbc:MultiplierFactorNumeric'), 'Rabatt oder Zuschlag'),
             taxCategory: $this->taxCategory($taxCategoryCode, 'Rabatt oder Zuschlag'),
-            taxPercent: $taxPercent !== null ? (float) $taxPercent : null
+            taxPercent: $this->readPercentOrNull($taxPercent, 'Rabatt oder Zuschlag')
         );
     }
 
@@ -627,18 +640,19 @@ final class ERechnungParser {
         $quantity = $this->readQuantity($qtyNode?->textContent, $id);
         $unitCode = $qtyNode !== null ? $this->readUnitCode($this->attribute($qtyNode, 'unitCode'), $id) : UnitCode::PIECE;
 
-        $netAmount = $this->money($this->getNodeValue($node, 'cbc:LineExtensionAmount'), $currency);
+        $netAmount = $this->readAmount($this->getNodeValue($node, 'cbc:LineExtensionAmount'), $currency, "Position {$id}: cbc:LineExtensionAmount");
 
         $itemName = $this->getNodeValue($node, 'cac:Item/cbc:Name') ?? '';
         $itemDescription = $this->getNodeValue($node, 'cac:Item/cbc:Description');
 
-        $unitPrice = $this->unitPrice($this->getNodeValue($node, 'cac:Price/cbc:PriceAmount'), $currency);
+        $unitPrice = $this->readUnitPrice($this->getNodeValue($node, 'cac:Price/cbc:PriceAmount'), $currency, "Position {$id}: cbc:PriceAmount");
 
         $taxCategoryCode = $this->getNodeValue($node, 'cac:Item/cac:ClassifiedTaxCategory/cbc:ID');
-        $taxPercent = (float) ($this->getNodeValue($node, 'cac:Item/cac:ClassifiedTaxCategory/cbc:Percent') ?? '0');
+        $taxPercent = $this->readTaxPercent($this->getNodeValue($node, 'cac:Item/cac:ClassifiedTaxCategory/cbc:Percent'), $taxCategoryCode, "Position {$id}");
 
         $sellersItemId = $this->getNodeValue($node, 'cac:Item/cac:SellersItemIdentification/cbc:ID');
         $buyersItemId = $this->getNodeValue($node, 'cac:Item/cac:BuyersItemIdentification/cbc:ID');
+        $standardItemId = $this->firstNode('cac:Item/cac:StandardItemIdentification/cbc:ID', $node);
 
         $line = new InvoiceLine(
             id: $id,
@@ -652,6 +666,8 @@ final class ERechnungParser {
             itemDescription: $itemDescription,
             sellersItemId: $sellersItemId,
             buyersItemId: $buyersItemId,
+            standardItemId: $standardItemId !== null ? trim($standardItemId->textContent) : null,
+            standardItemScheme: $this->attribute($standardItemId, 'schemeID'),
             note: $this->getNodeValue($node, 'cbc:Note'),
             baseQuantity: $this->baseQuantity($this->getNodeValue($node, 'cac:Price/cbc:BaseQuantity'), $id),
             accountingCost: $this->getNodeValue($node, 'cbc:AccountingCost'),
@@ -671,17 +687,20 @@ final class ERechnungParser {
     }
 
     private function parseUblTaxTotal(string $xpath, CurrencyCode $currency): ?TaxTotal {
-        $totalAmount = $this->money($this->getUblValue("{$xpath}/cbc:TaxAmount"), $currency);
+        if ($this->firstNode($xpath) === null) {
+            return null;
+        }
+        $totalAmount = $this->readAmount($this->getUblValue("{$xpath}/cbc:TaxAmount"), $currency, 'cbc:TaxAmount');
 
         $subtotals = [];
         foreach ($this->nodes("{$xpath}/cac:TaxSubtotal") as $subNode) {
             if (!$subNode instanceof DOMElement) {
                 continue;
             }
-            $taxableAmount = $this->money($this->getNodeValue($subNode, 'cbc:TaxableAmount'), $currency);
-            $taxAmount = $this->money($this->getNodeValue($subNode, 'cbc:TaxAmount'), $currency);
+            $taxableAmount = $this->readAmount($this->getNodeValue($subNode, 'cbc:TaxableAmount'), $currency, 'Steueraufschlüsselung: cbc:TaxableAmount');
+            $taxAmount = $this->readAmount($this->getNodeValue($subNode, 'cbc:TaxAmount'), $currency, 'Steueraufschlüsselung: cbc:TaxAmount');
             $categoryCode = $this->getNodeValue($subNode, 'cac:TaxCategory/cbc:ID');
-            $percent = (float) ($this->getNodeValue($subNode, 'cac:TaxCategory/cbc:Percent') ?? '0');
+            $percent = $this->readTaxPercent($this->getNodeValue($subNode, 'cac:TaxCategory/cbc:Percent'), $categoryCode, 'Steueraufschlüsselung');
 
             $subtotals[] = new TaxSubtotal(
                 taxableAmount: $taxableAmount,
@@ -702,13 +721,14 @@ final class ERechnungParser {
 
     private function parseUblMonetaryTotal(string $xpath, CurrencyCode $currency): MonetaryTotal {
         return new MonetaryTotal(
-            lineExtensionAmount: $this->money($this->getUblValue("{$xpath}/cbc:LineExtensionAmount"), $currency),
-            taxExclusiveAmount: $this->money($this->getUblValue("{$xpath}/cbc:TaxExclusiveAmount"), $currency),
-            taxInclusiveAmount: $this->money($this->getUblValue("{$xpath}/cbc:TaxInclusiveAmount"), $currency),
-            payableAmount: $this->money($this->getUblValue("{$xpath}/cbc:PayableAmount"), $currency),
-            allowanceTotalAmount: $this->money($this->getUblValue("{$xpath}/cbc:AllowanceTotalAmount"), $currency),
-            chargeTotalAmount: $this->money($this->getUblValue("{$xpath}/cbc:ChargeTotalAmount"), $currency),
-            prepaidAmount: $this->money($this->getUblValue("{$xpath}/cbc:PrepaidAmount"), $currency)
+            lineExtensionAmount: $this->readAmount($this->getUblValue("{$xpath}/cbc:LineExtensionAmount"), $currency, 'cbc:LineExtensionAmount'),
+            taxExclusiveAmount: $this->readAmount($this->getUblValue("{$xpath}/cbc:TaxExclusiveAmount"), $currency, 'cbc:TaxExclusiveAmount'),
+            taxInclusiveAmount: $this->readAmount($this->getUblValue("{$xpath}/cbc:TaxInclusiveAmount"), $currency, 'cbc:TaxInclusiveAmount'),
+            payableAmount: $this->readAmount($this->getUblValue("{$xpath}/cbc:PayableAmount"), $currency, 'cbc:PayableAmount'),
+            allowanceTotalAmount: $this->readAmountOrNull($this->getUblValue("{$xpath}/cbc:AllowanceTotalAmount"), $currency, 'cbc:AllowanceTotalAmount'),
+            chargeTotalAmount: $this->readAmountOrNull($this->getUblValue("{$xpath}/cbc:ChargeTotalAmount"), $currency, 'cbc:ChargeTotalAmount'),
+            prepaidAmount: $this->readAmountOrNull($this->getUblValue("{$xpath}/cbc:PrepaidAmount"), $currency, 'cbc:PrepaidAmount'),
+            payableRoundingAmount: $this->readAmountOrNull($this->getUblValue("{$xpath}/cbc:PayableRoundingAmount"), $currency, 'cbc:PayableRoundingAmount')
         );
     }
 
@@ -735,14 +755,6 @@ final class ERechnungParser {
         return new PaymentTerms(note: $note);
     }
 
-    private function parsePaymentMeansCode(string $xpath): ?PaymentMeansCode {
-        $code = $this->getUblValue($xpath);
-        if ($code === null) {
-            return null;
-        }
-        return PaymentMeansCode::fromCode($code);
-    }
-
     // === CII Parser Helpers ===
 
     private function getCiiValue(string $xpath): ?string {
@@ -750,16 +762,9 @@ final class ERechnungParser {
         return $node !== null ? trim($node->textContent) : null;
     }
 
-    private function parseCiiDate(?string $dateStr): ?DateTimeImmutable {
-        if ($dateStr === null) {
-            return null;
-        }
-        // Format 102 = YYYYMMDD
-        try {
-            return DateTimeImmutable::createFromFormat('Ymd', $dateStr) ?: new DateTimeImmutable($dateStr);
-        } catch (Exception) {
-            return null;
-        }
+    private function getCiiDate(string $xpath): ?DateTimeImmutable {
+        // Der Wert steht in udt:DateTimeString oder udt:DateString; der Hinweis nennt das Element darüber.
+        return $this->readDate($this->getCiiValue($xpath), $this->fieldName(dirname($xpath)));
     }
 
     private function parseCiiParty(string $xpath): Party {
@@ -822,6 +827,41 @@ final class ERechnungParser {
     }
 
     /**
+     * Zahlungsempfänger (BG-10): Name (BT-59), Kennung (BT-60, mit Schema als
+     * GlobalID) und Registernummer (BT-61).
+     */
+    private function parseCiiPayee(string $xpath): ?Party {
+        return $this->payee(
+            $this->getCiiValue("{$xpath}/ram:Name"),
+            $this->firstNode("{$xpath}/ram:GlobalID") ?? $this->firstNode("{$xpath}/ram:ID"),
+            $this->firstNode("{$xpath}/ram:SpecifiedLegalOrganization/ram:ID")
+        );
+    }
+
+    /**
+     * Gegenstück zu {@see parseUblPaymentInstructions()} für CII.
+     *
+     * @return list<PaymentInstruction>
+     */
+    private function parseCiiPaymentInstructions(string $xpath): array {
+        $instructions = [];
+        foreach ($this->nodes($xpath) as $node) {
+            $iban = StringHelper::trimToNull($this->firstText('ram:PayeePartyCreditorFinancialAccount/ram:IBANID', $node));
+            if ($iban === null && $this->firstNode('ram:PayeePartyCreditorFinancialAccount/ram:ProprietaryID', $node) !== null) {
+                $this->notices[] = 'Zahlungsanweisung: Konto ohne IBAN (ram:ProprietaryID), nicht übernommen.';
+            }
+            $instructions[] = new PaymentInstruction(
+                trim((string) $this->firstText('ram:TypeCode', $node)),
+                $iban,
+                StringHelper::trimToNull($this->firstText('ram:PayeeSpecifiedCreditorFinancialInstitution/ram:BICID', $node)),
+                StringHelper::trimToNull($this->firstText('ram:PayeePartyCreditorFinancialAccount/ram:AccountName', $node))
+            );
+        }
+
+        return $instructions;
+    }
+
+    /**
      * Lieferpartei (BG-13): Ortskennung (BT-71, mit Schema als GlobalID), Name
      * (BT-70) und Anschrift (BG-15).
      */
@@ -850,22 +890,20 @@ final class ERechnungParser {
         $unitCode = $qtyNode !== null ? $this->readUnitCode($this->attribute($qtyNode, 'unitCode'), $id) : UnitCode::PIECE;
 
         $netPrice = "{$this->cii['lineAgreement']}/ram:NetPriceProductTradePrice";
-        $unitPrice = $this->unitPrice($this->firstText("{$netPrice}/ram:ChargeAmount", $node), $currency);
+        $unitPrice = $this->readUnitPrice($this->firstText("{$netPrice}/ram:ChargeAmount", $node), $currency, "Position {$id}: ram:ChargeAmount");
 
-        $netAmount = $this->money(
+        $netAmount = $this->readAmount(
             $this->firstText("{$this->cii['lineSettlement']}/{$this->cii['lineSummation']}/ram:LineTotalAmount", $node),
-            $currency
+            $currency,
+            "Position {$id}: ram:LineTotalAmount"
         );
 
-        $taxCategoryCode = null;
-        $taxPercent = 0.0;
-        $taxNode = $this->firstNode("{$this->cii['lineSettlement']}/ram:ApplicableTradeTax", $node);
-        if ($taxNode !== null) {
-            $taxCategoryCode = $this->firstText('ram:CategoryCode', $taxNode);
-            $taxPercent = (float) ($this->firstText($this->cii['percent'], $taxNode) ?? '0');
-        }
+        $tax = "{$this->cii['lineSettlement']}/ram:ApplicableTradeTax";
+        $taxCategoryCode = $this->firstText("{$tax}/ram:CategoryCode", $node);
+        $taxPercent = $this->readTaxPercent($this->firstText("{$tax}/{$this->cii['percent']}", $node), $taxCategoryCode, "Position {$id}");
 
         $sellersItemId = $this->firstText('ram:SpecifiedTradeProduct/ram:SellerAssignedID', $node);
+        $standardItemId = $this->firstNode('ram:SpecifiedTradeProduct/ram:GlobalID', $node);
 
         $line = new InvoiceLine(
             id: $id,
@@ -878,7 +916,12 @@ final class ERechnungParser {
             taxPercent: $taxPercent,
             itemDescription: $itemDescription,
             sellersItemId: $sellersItemId,
+            buyersItemId: $this->getNodeValue($node, 'ram:SpecifiedTradeProduct/ram:BuyerAssignedID'),
+            standardItemId: $standardItemId !== null ? trim($standardItemId->textContent) : null,
+            standardItemScheme: $this->attribute($standardItemId, 'schemeID'),
+            note: $this->getNodeValue($node, 'ram:AssociatedDocumentLineDocument/ram:IncludedNote/ram:Content'),
             baseQuantity: $this->baseQuantity($this->firstText("{$netPrice}/ram:BasisQuantity", $node), $id),
+            accountingCost: $this->getNodeValue($node, "{$this->cii['lineSettlement']}/ram:ReceivableSpecifiedTradeAccountingAccount/ram:ID"),
             period: $this->isZugferd1 ? null : $this->ciiPeriod($this->firstNode("{$this->cii['lineSettlement']}/ram:BillingSpecifiedPeriod", $node)),
             objectIdentifier: $this->isZugferd1 ? null : $this->getNodeValue($node, "{$this->cii['lineSettlement']}/ram:AdditionalReferencedDocument[ram:TypeCode='130']/ram:IssuerAssignedID"),
             objectIdentifierScheme: $this->isZugferd1 ? null : $this->getNodeValue($node, "{$this->cii['lineSettlement']}/ram:AdditionalReferencedDocument[ram:TypeCode='130']/ram:ReferenceTypeCode")
@@ -899,21 +942,19 @@ final class ERechnungParser {
      * {@see parseUblAllowanceCharge()} für Dokument- und Zeilenebene.
      */
     private function parseCiiAllowanceCharge(DOMElement $node, CurrencyCode $currency): AllowanceCharge {
-        $chargeIndicator = strtolower((string) $this->getNodeValue($node, 'ram:ChargeIndicator/udt:Indicator')) === 'true';
         $reasonCode = $this->getNodeValue($node, 'ram:ReasonCode');
-        $percentage = $this->getNodeValue($node, 'ram:CalculationPercent');
         $taxCategoryCode = $this->getNodeValue($node, 'ram:CategoryTradeTax/ram:CategoryCode');
         $taxPercent = $this->getNodeValue($node, "ram:CategoryTradeTax/{$this->cii['percent']}");
 
         return new AllowanceCharge(
-            chargeIndicator: $chargeIndicator,
-            amount: $this->money($this->getNodeValue($node, 'ram:ActualAmount'), $currency),
+            chargeIndicator: $this->isCharge($this->getNodeValue($node, 'ram:ChargeIndicator/udt:Indicator')),
+            amount: $this->readAmount($this->getNodeValue($node, 'ram:ActualAmount'), $currency, 'Rabatt oder Zuschlag: ram:ActualAmount'),
             reasonCode: $reasonCode ? AllowanceChargeReasonCode::tryFrom($reasonCode) : null,
             reason: $this->getNodeValue($node, 'ram:Reason'),
-            baseAmount: Money::ofNullable($this->getNodeValue($node, 'ram:BasisAmount'), $currency),
-            percentage: $percentage !== null ? (float) $percentage : null,
+            baseAmount: $this->readAmountOrNull($this->getNodeValue($node, 'ram:BasisAmount'), $currency, 'Rabatt oder Zuschlag: ram:BasisAmount'),
+            percentage: $this->readPercentOrNull($this->getNodeValue($node, 'ram:CalculationPercent'), 'Rabatt oder Zuschlag'),
             taxCategory: $this->taxCategory($taxCategoryCode, 'Rabatt oder Zuschlag'),
-            taxPercent: $taxPercent !== null ? (float) $taxPercent : null
+            taxPercent: $this->readPercentOrNull($taxPercent, 'Rabatt oder Zuschlag')
         );
     }
 
@@ -924,10 +965,10 @@ final class ERechnungParser {
             if (!$taxNode instanceof DOMElement) {
                 continue;
             }
-            $taxAmount = $this->money($this->getNodeValue($taxNode, 'ram:CalculatedAmount'), $currency);
-            $taxableAmount = $this->money($this->getNodeValue($taxNode, 'ram:BasisAmount'), $currency);
+            $taxAmount = $this->readAmount($this->getNodeValue($taxNode, 'ram:CalculatedAmount'), $currency, 'Steueraufschlüsselung: ram:CalculatedAmount');
+            $taxableAmount = $this->readAmount($this->getNodeValue($taxNode, 'ram:BasisAmount'), $currency, 'Steueraufschlüsselung: ram:BasisAmount');
             $categoryCode = $this->getNodeValue($taxNode, 'ram:CategoryCode');
-            $percent = (float) ($this->getNodeValue($taxNode, $this->cii['percent']) ?? '0');
+            $percent = $this->readTaxPercent($this->getNodeValue($taxNode, $this->cii['percent']), $categoryCode, 'Steueraufschlüsselung');
 
             $subtotals[] = new TaxSubtotal(
                 taxableAmount: $taxableAmount,
@@ -948,17 +989,109 @@ final class ERechnungParser {
 
     private function parseCiiMonetaryTotal(string $xpath, CurrencyCode $currency): MonetaryTotal {
         return new MonetaryTotal(
-            lineExtensionAmount: $this->money($this->getCiiValue("{$xpath}/ram:LineTotalAmount"), $currency),
-            taxExclusiveAmount: $this->money($this->getCiiValue("{$xpath}/ram:TaxBasisTotalAmount"), $currency),
-            taxInclusiveAmount: $this->money($this->getCiiValue("{$xpath}/ram:GrandTotalAmount"), $currency),
-            payableAmount: $this->money($this->getCiiValue("{$xpath}/ram:DuePayableAmount"), $currency),
-            allowanceTotalAmount: $this->money($this->getCiiValue("{$xpath}/ram:AllowanceTotalAmount"), $currency),
-            chargeTotalAmount: $this->money($this->getCiiValue("{$xpath}/ram:ChargeTotalAmount"), $currency),
-            prepaidAmount: $this->money($this->getCiiValue("{$xpath}/ram:TotalPrepaidAmount"), $currency)
+            // Die Positionssumme kennt das Profil MINIMUM nicht, der Zahlbetrag ist erst seit ZUGFeRD 2.0 Pflicht.
+            lineExtensionAmount: $this->readAmountOrNull($this->getCiiValue("{$xpath}/ram:LineTotalAmount"), $currency, 'ram:LineTotalAmount') ?? Money::zero($currency),
+            taxExclusiveAmount: $this->readAmount($this->getCiiValue("{$xpath}/ram:TaxBasisTotalAmount"), $currency, 'ram:TaxBasisTotalAmount'),
+            taxInclusiveAmount: $this->readAmount($this->getCiiValue("{$xpath}/ram:GrandTotalAmount"), $currency, 'ram:GrandTotalAmount'),
+            payableAmount: $this->readAmount($this->getCiiValue("{$xpath}/ram:DuePayableAmount"), $currency, 'ram:DuePayableAmount'),
+            allowanceTotalAmount: $this->readAmountOrNull($this->getCiiValue("{$xpath}/ram:AllowanceTotalAmount"), $currency, 'ram:AllowanceTotalAmount'),
+            chargeTotalAmount: $this->readAmountOrNull($this->getCiiValue("{$xpath}/ram:ChargeTotalAmount"), $currency, 'ram:ChargeTotalAmount'),
+            prepaidAmount: $this->readAmountOrNull($this->getCiiValue("{$xpath}/ram:TotalPrepaidAmount"), $currency, 'ram:TotalPrepaidAmount'),
+            payableRoundingAmount: $this->readAmountOrNull($this->getCiiValue("{$xpath}/ram:RoundingAmount"), $currency, 'ram:RoundingAmount')
         );
     }
 
     // === Common Helpers ===
+
+    /**
+     * Rechnungsart (BT-3). Einen Code ohne eigenen Fall behält das Dokument
+     * ({@see Document::getInvoiceTypeCode()}); ob Rechnung oder Gutschrift, sagt dann das Wurzelelement.
+     */
+    private function invoiceType(string $code, string $field): InvoiceType {
+        $known = InvoiceType::fromCode($code);
+        if ($known !== null) {
+            return $known;
+        }
+        $type = $this->isCreditNote ? InvoiceType::CREDIT_NOTE : InvoiceType::INVOICE;
+        $this->notices[] = "Rechnungsart ({$field}) " . ($code === '' ? 'fehlt' : 'ist unbekannt') . ", als {$type->label()} gelesen.";
+
+        return $type;
+    }
+
+    /** Zuschlag oder Rabatt nach xsd:boolean; Unlesbares zählt mit Hinweis als Rabatt. */
+    private function isCharge(?string $indicator): bool {
+        $charge = StringHelper::parseBool($indicator, null, ['true', '1'], ['false', '0']);
+        if ($charge === null) {
+            $this->notices[] = 'Rabatt oder Zuschlag: Kennzeichen fehlt oder ist unlesbar, als Rabatt gelesen.';
+        }
+
+        return $charge ?? false;
+    }
+
+    private function payee(?string $name, ?DOMNode $identifier, ?DOMNode $registration): ?Party {
+        if ((string) $name === '' && $identifier === null && $registration === null) {
+            return null;
+        }
+
+        return new Party(
+            name: (string) $name,
+            legalEntityId: $identifier !== null ? trim($identifier->textContent) : null,
+            legalEntityScheme: $this->attribute($identifier, 'schemeID'),
+            legalRegistrationId: $registration !== null ? trim($registration->textContent) : null,
+            legalRegistrationScheme: $this->attribute($registration, 'schemeID')
+        );
+    }
+
+    /**
+     * Bankverbindung der ersten Anweisung mit IBAN: Sie gehört dem abweichenden
+     * Zahlungsempfänger (BG-10), sonst dem Verkäufer.
+     *
+     * @param list<PaymentInstruction> $instructions
+     * @return array{Party, Party|null} Verkäufer und Zahlungsempfänger
+     */
+    private function withPaymentAccount(Party $seller, ?Party $payee, array $instructions): array {
+        foreach ($instructions as $instruction) {
+            if ($instruction->getIban() !== null) {
+                $holder = ($payee ?? $seller)->withBankingInfo($instruction->getIban(), $instruction->getBic(), accountName: $instruction->getAccountName());
+
+                return $payee === null ? [$holder, null] : [$seller, $holder];
+            }
+        }
+
+        return [$seller, $payee];
+    }
+
+    /**
+     * Zahlungsart (BT-81) der ersten Anweisung; ein unbekannter Code bleibt an ihr stehen.
+     *
+     * @param list<PaymentInstruction> $instructions
+     */
+    private function paymentMeansCode(array $instructions): ?PaymentMeansCode {
+        foreach ($instructions as $instruction) {
+            if ($instruction->getTypeCode() !== '' && $instruction->getPaymentMeansCode() === null) {
+                $this->notices[] = 'Zahlungsart ist unbekannt, nur an der Zahlungsanweisung übernommen.';
+            }
+        }
+
+        return ($instructions[0] ?? null)?->getPaymentMeansCode();
+    }
+
+    /**
+     * @param list<PaymentInstruction> $instructions
+     */
+    private function addPayment(Document $document, array $instructions, DirectDebit $directDebit): void {
+        foreach ($instructions as $instruction) {
+            $document->addPaymentInstruction($instruction);
+        }
+        if ($directDebit->getMandateReference() !== null || $directDebit->getCreditorId() !== null || $directDebit->getDebitedIban() !== null) {
+            $document->setDirectDebit($directDebit);
+        }
+    }
+
+    /** Letztes Element eines XPath, für Hinweise. */
+    private function fieldName(string $xpath): string {
+        return basename($xpath);
+    }
 
     /** Steuerkategorie; null, wenn keine angegeben ist. ZUGFeRD 1.0 kannte Codes, die EN 16931 anders schreibt. */
     private function taxCategory(?string $code, string $place): TaxCategory|string|null {
@@ -1013,7 +1146,8 @@ final class ERechnungParser {
                 $reference,
                 $this->getNodeValue($node, 'cbc:DocumentDescription'),
                 $this->getNodeValue($node, 'cac:Attachment/cac:ExternalReference/cbc:URI'),
-                $binary instanceof DOMElement ? $binary : null
+                $binary instanceof DOMElement ? $binary : null,
+                $document->getProfile()
             ));
         }
     }
@@ -1050,23 +1184,32 @@ final class ERechnungParser {
                 $reference,
                 $this->getNodeValue($node, 'ram:Name'),
                 $this->getNodeValue($node, 'ram:URIID'),
-                $binary instanceof DOMElement ? $binary : null
+                $binary instanceof DOMElement ? $binary : null,
+                $document->getProfile()
             ));
         }
     }
 
     /**
      * Baut eine Unterlage; ein Anhang über den Grenzen oder mit ungültigem
-     * Base64 bleibt ohne Inhalt und hinterlässt einen Hinweis.
+     * Base64 bleibt ohne Inhalt und hinterlässt einen Hinweis. Dateiname und
+     * MIME-Code stammen vom Absender; der Name verliert Pfad und Steuerzeichen.
      */
-    private function supportingDocument(string $reference, ?string $description, ?string $uri, ?DOMElement $binary): SupportingDocument {
+    private function supportingDocument(string $reference, ?string $description, ?string $uri, ?DOMElement $binary, ERechnungProfile $profile): SupportingDocument {
         if ($binary === null) {
             return new SupportingDocument($reference, $description, $uri);
         }
 
         $mime = $binary->getAttribute('mimeCode') ?: null;
-        $filename = $binary->getAttribute('filename') ?: null;
+        $declaredName = $binary->getAttribute('filename') ?: null;
+        $filename = $declaredName !== null ? File::sanitizeDisplayName($declaredName) : null;
         $label = $reference !== '' ? $reference : ($filename ?? '?');
+        if ($filename !== $declaredName) {
+            $this->notices[] = "Anhang {$label}: Dateiname enthielt Pfadanteile oder unzulässige Zeichen, bereinigt übernommen.";
+        }
+        if ($mime !== null && AttachmentMimeCode::tryFrom($mime)?->isAllowedFor($profile) !== true) {
+            $this->notices[] = "Anhang {$label}: MIME-Code ist in diesem Profil nicht zugelassen, unverändert übernommen.";
+        }
 
         if ($this->maxAttachments !== null && $this->embeddedAttachments >= $this->maxAttachments) {
             $this->notices[] = "Anhang {$label}: mehr als {$this->maxAttachments} eingebettete Anhänge, Inhalt nicht übernommen.";
@@ -1095,8 +1238,8 @@ final class ERechnungParser {
         }
 
         return new Period(
-            $this->ublDateValue($this->getNodeValue($node, 'cbc:StartDate')),
-            $this->ublDateValue($this->getNodeValue($node, 'cbc:EndDate'))
+            $this->readDate($this->getNodeValue($node, 'cbc:StartDate'), 'cbc:StartDate'),
+            $this->readDate($this->getNodeValue($node, 'cbc:EndDate'), 'cbc:EndDate')
         );
     }
 
@@ -1106,20 +1249,9 @@ final class ERechnungParser {
         }
 
         return new Period(
-            $this->parseCiiDate($this->getNodeValue($node, 'ram:StartDateTime/udt:DateTimeString')),
-            $this->parseCiiDate($this->getNodeValue($node, 'ram:EndDateTime/udt:DateTimeString'))
+            $this->readDate($this->getNodeValue($node, 'ram:StartDateTime/udt:DateTimeString'), 'ram:StartDateTime'),
+            $this->readDate($this->getNodeValue($node, 'ram:EndDateTime/udt:DateTimeString'), 'ram:EndDateTime')
         );
-    }
-
-    private function ublDateValue(?string $value): ?DateTimeImmutable {
-        if ($value === null || $value === '') {
-            return null;
-        }
-        try {
-            return new DateTimeImmutable($value);
-        } catch (Exception) {
-            return null;
-        }
     }
 
     private function attribute(?DOMNode $node, string $name): ?string {
@@ -1129,20 +1261,6 @@ final class ERechnungParser {
         $value = trim($node->getAttribute($name));
 
         return $value !== '' ? $value : null;
-    }
-
-    /**
-     * XML-Betrag -> Money, ohne float-Zwischenschritt (fehlendes Element = 0).
-     */
-    private function money(?string $value, CurrencyCode $currency): Money {
-        return Money::ofNullable($value, $currency) ?? Money::zero($currency);
-    }
-
-    /**
-     * Einzelpreis (BT-146) mit den Stellen der Quelle (fehlendes Element = 0).
-     */
-    private function unitPrice(?string $value, CurrencyCode $currency): Money {
-        return LineAmountCalculator::unitPriceOrNull($value, $currency) ?? Money::zero($currency);
     }
 
     /**

@@ -14,6 +14,7 @@ namespace Tests\Parsers;
 
 use ERechnungToolkit\Entities\UglInvoice;
 use ERechnungToolkit\Parsers\UglInvoiceParser;
+use PHPUnit\Framework\Attributes\DataProvider;
 use RuntimeException;
 use Tests\Contracts\BaseTestCase;
 
@@ -90,6 +91,44 @@ class UglInvoiceParserTest extends BaseTestCase {
         $this->assertSame('Pumpe', $line->getItemName());
         $this->assertSame(2.0, $line->getQuantity());
         $this->assertSame('100.00', $line->getNetAmount()->getAmount());
+    }
+
+    /** @return array<string, array{string, int, int, string}> Satzart, Stellen und erwarteter Hinweis */
+    public static function numericFields(): array {
+        return [
+            'Bruttobetrag' => ['RGD', 27, 37, 'RGD: Bruttobetrag ist keine Zahl, als 0 gelesen.'],
+            'Steuerbetrag' => ['RGD', 38, 48, 'RGD: Steuerbetrag ist keine Zahl, als 0 gelesen.'],
+            'Nettobetrag' => ['RGD', 54, 64, 'RGD: Nettobetrag ist keine Zahl, als 0 gelesen.'],
+            'Positionsnummer' => ['POA', 4, 13, 'POA: Positionsnummer ist keine Zahl, als 0 gelesen.'],
+            'Menge' => ['POA', 39, 49, 'Position 1: Menge ist keine Zahl, als 0 gelesen.'],
+            'Einzelpreis' => ['POA', 130, 140, 'Position 1: Einzelpreis ist keine Zahl, als 0 gelesen.'],
+            'Preiseinheit' => ['POA', 141, 141, 'Position 1: Preiseinheit ist keine Zahl, nicht übernommen.'],
+            'Positionswert' => ['POA', 142, 152, 'Position 1: Positionswert ist keine Zahl, als 0 gelesen.'],
+            'Steuersatz' => ['POA', 189, 193, 'Position 1: Steuersatz ist keine Zahl, nicht übernommen.'],
+        ];
+    }
+
+    #[DataProvider('numericFields')]
+    public function test_letters_in_a_numeric_field_are_reported(string $type, int $from, int $to, string $notice): void {
+        $records = explode("\r\n", $this->sampleInvoice());
+        $index = $type === 'RGD' ? 0 : 1;
+        // Ein großes O statt der Null sieht am Bildschirm richtig aus.
+        $records[$index] = $this->alpha($records[$index], $from, $to, 'O' . str_repeat('1', $to - $from));
+
+        $this->parser->parse(implode("\r\n", $records));
+
+        $this->assertSame([$notice], $this->parser->getNotices());
+    }
+
+    public function test_sound_and_empty_fields_leave_no_notice(): void {
+        $this->parser->parse($this->sampleInvoice());
+        $this->assertSame([], $this->parser->getNotices());
+
+        $records = explode("\r\n", $this->sampleInvoice());
+        $records[1] = $this->alpha($records[1], 130, 140, '');
+        $line = $this->parser->parse(implode("\r\n", $records))->getLines()[0];
+        $this->assertSame('0.00', $line->getUnitPrice()->getAmount());
+        $this->assertSame([], $this->parser->getNotices());
     }
 
     public function test_detects_credit_note(): void {

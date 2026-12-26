@@ -15,6 +15,7 @@ namespace ERechnungToolkit\Generators;
 use DOMElement;
 use ERechnungToolkit\Contracts\OpenTransNamespaceInterface;
 use ERechnungToolkit\Entities\{Order, OrderLine};
+use ERechnungToolkit\Helper\XmlText;
 use ERechnungToolkit\Traits\OpenTransWriterTrait;
 use ERRORToolkit\Traits\ErrorLog;
 
@@ -111,9 +112,8 @@ final class OpenTransOrderGenerator implements OpenTransNamespaceInterface {
             $this->bmecatText($productId, 'BUYER_PID', $line->getBuyersItemId());
         }
         if ($line->getStandardItemId() !== null) {
-            $intId = $this->dom->createElementNS(self::BMECAT_NS, 'bmecat:INTERNATIONAL_PID', $line->getStandardItemId());
-            $intId->setAttribute('type', strtolower($line->getStandardItemScheme() ?? 'gtin'));
-            $productId->appendChild($intId);
+            $this->bmecatText($productId, 'INTERNATIONAL_PID', $line->getStandardItemId())
+                ->setAttribute('type', strtolower($line->getStandardItemScheme() ?? 'gtin'));
         }
         $this->bmecatText($productId, 'DESCRIPTION_SHORT', $line->getItemName());
         if ($line->getItemDescription() !== null) {
@@ -137,7 +137,7 @@ final class OpenTransOrderGenerator implements OpenTransNamespaceInterface {
         if ($line->getNote() !== null) {
             $remark = $this->ot('REMARKS');
             $remark->setAttribute('type', 'order');
-            $remark->appendChild($this->dom->createTextNode($line->getNote()));
+            $remark->appendChild($this->dom->createTextNode(XmlText::clean($line->getNote())));
             $item->appendChild($remark);
         }
 

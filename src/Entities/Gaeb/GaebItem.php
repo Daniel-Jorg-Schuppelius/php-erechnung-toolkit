@@ -67,7 +67,8 @@ final class GaebItem {
         private readonly array $catalogAssignments = [],
         private readonly array $quantitySplits = [],
         private readonly array $takeoffLines = [],
-        private readonly array $costApproaches = []
+        private readonly array $costApproaches = [],
+        private readonly ?bool $commissioned = null
     ) {}
 
     /** The same item in another group. */
@@ -120,6 +121,16 @@ final class GaebItem {
 
     public function getTotalPrice(): ?Money {
         return $this->totalPrice;
+    }
+
+    /**
+     * Decision of the client in the order phases: `true` for an alternative or
+     * provisional item that was ordered (`Accepted` AltAccept, `ProvisAccpt`),
+     * `false` for a base item given up for its alternative (BasReject), `null`
+     * where the document says nothing.
+     */
+    public function isCommissioned(): ?bool {
+        return $this->commissioned;
     }
 
     /** `WithTotal` or `WithoutTotal` for a provisional item. */

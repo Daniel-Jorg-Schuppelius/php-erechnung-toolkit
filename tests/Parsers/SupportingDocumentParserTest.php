@@ -99,6 +99,51 @@ class SupportingDocumentParserTest extends BaseTestCase {
         $this->assertStringContainsString('Base64', $parser->getNotices()[0]);
     }
 
+    /** Der Name kommt vom Absender: Pfadanteile und Steuerzeichen verlassen den Leser nicht. */
+    #[DataProvider('syntaxes')]
+    public function test_attachment_name_is_reduced_to_a_file_name(string $syntax): void {
+        foreach (['../../public/shell.php' => 'shell.php', 'C:\\Temp\\liste.csv' => 'liste.csv', '..' => 'file'] as $name => $expected) {
+            $parser = new ERechnungParser;
+            $documents = $parser->parse(str_replace('filename="nachweis-1.pdf"', "filename=\"{$name}\"", $this->xml($syntax)))->getSupportingDocuments();
+
+            $this->assertSame($expected, $documents[0]->getFilename());
+            $this->assertCount(1, $parser->getNotices());
+            $this->assertStringContainsString('LN-1', $parser->getNotices()[0]);
+            $this->assertStringContainsString('Dateiname', $parser->getNotices()[0]);
+        }
+    }
+
+    #[DataProvider('syntaxes')]
+    public function test_mime_code_outside_the_code_list_is_reported(string $syntax): void {
+        foreach (['application/x-php', 'application/xml'] as $mime) {
+            $parser = new ERechnungParser;
+            $documents = $parser->parse(str_replace('mimeCode="application/pdf"', "mimeCode=\"{$mime}\"", $this->xml($syntax)))->getSupportingDocuments();
+
+            $this->assertSame($mime, $documents[0]->getMimeCode());
+            $this->assertCount(1, $parser->getNotices());
+            $this->assertStringContainsString('MIME', $parser->getNotices()[0]);
+        }
+    }
+
+    /** Ohne Angabe gelten Grenzen; wer sie nicht will, hebt sie ausdrücklich auf. */
+    public function test_limits_apply_without_being_asked_for(): void {
+        $tooLarge = base64_encode(str_repeat('x', ERechnungParser::DEFAULT_MAX_ATTACHMENT_BYTES + 3));
+        $xml = (string) preg_replace_callback(
+            '#(<cbc:EmbeddedDocumentBinaryObject[^>]*filename="nachweis-1.pdf"[^>]*>)[^<]+#',
+            static fn (array $match): string => $match[1] . $tooLarge,
+            $this->xml('ubl')
+        );
+        $parser = new ERechnungParser;
+        $documents = $parser->parse($xml)->getSupportingDocuments();
+        $this->assertNull($documents[0]->getContent());
+        $this->assertNotNull($documents[1]->getContent());
+        $this->assertCount(1, $parser->getNotices());
+
+        $unlimited = new ERechnungParser(maxAttachmentBytes: null, maxAttachments: null);
+        $this->assertNotNull($unlimited->parse($xml)->getSupportingDocuments()[0]->getContent());
+        $this->assertSame([], $unlimited->getNotices());
+    }
+
     public function test_invoice_without_new_fields_has_none(): void {
         $parsed = (new ERechnungParser)->parse((new ERechnungGenerator)->generateUbl($this->fullXRechnung()));
 

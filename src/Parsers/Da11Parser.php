@@ -60,6 +60,8 @@ final class Da11Parser {
         $byReference = [];
         /** @var list<string> $order ordinal numbers in file order */
         $order = [];
+        /** @var list<string> $homeless addresses of lines without an ordinal number */
+        $homeless = [];
 
         foreach (preg_split('/\R/', $raw) ?: [] as $line) {
             if (trim($line) === '') {
@@ -83,6 +85,8 @@ final class Da11Parser {
             // Rechtsbündig in ihrer Stufe: führende Leerzeichen gehören zur Stelle.
             $reference = rtrim(mb_substr($row, 2, 9));
             if ($reference === '') {
+                $homeless[] = trim(mb_substr($row, 69, 6));
+
                 continue;
             }
             if (!isset($byReference[$reference])) {
@@ -106,6 +110,12 @@ final class Da11Parser {
             phaseCode: GaebPhase::QuantitySurvey->value,
             items: $items,
             ordinalMask: $mask,
+            warnings: $homeless === [] ? [] : [sprintf(
+                '%d Aufmaßzeile(n) ohne Ordnungszahl gehören zu keiner Position und fehlen (Zeile %s%s).',
+                count($homeless),
+                implode(', ', array_slice($homeless, 0, 3)),
+                count($homeless) > 3 ? ', …' : ''
+            )],
         );
     }
 

@@ -18,6 +18,7 @@ use DateTimeImmutable;
 use DOMDocument;
 use DOMElement;
 use ERechnungToolkit\Entities\IdsConnect\{IdsAddress, IdsCart, IdsCartItem};
+use ERechnungToolkit\Helper\XmlText;
 use ERRORToolkit\Traits\ErrorLog;
 
 /**
@@ -134,7 +135,7 @@ final class IdsCartGenerator {
             return;
         }
         $node = $this->dom->createElement($name);
-        $node->appendChild($this->dom->createTextNode($value));
+        $node->appendChild($this->dom->createTextNode(XmlText::clean($value)));
         $parent->appendChild($node);
     }
 

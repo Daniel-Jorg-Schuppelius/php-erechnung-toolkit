@@ -15,7 +15,6 @@ namespace ERechnungToolkit\Parsers;
 use CommonToolkit\Enums\CurrencyCode;
 use CommonToolkit\Helper\FileSystem\File;
 use CommonToolkit\ValueObjects\Money;
-use DateTimeImmutable;
 use ERechnungToolkit\Entities\{AllowanceCharge, Order, OrderLine, Party, PostalAddress};
 use ERechnungToolkit\Enums\AllowanceChargeReasonCode;
 use ERechnungToolkit\Traits\CodeReadingTrait;
@@ -122,8 +121,8 @@ final class UglParser {
     private function buildOrder(string $kop, ?string $adr, array $lineGroups, array $pozRecords): Order {
         $id = $this->alpha($kop, 26, 40);
         $currency = $this->readCurrency($this->alpha($kop, 114, 116) ?: 'EUR', 'KOP');
-        $issueDate = $this->date($this->alpha($kop, 162, 169)) ?? new DateTimeImmutable('now');
-        $deliveryDate = $this->date($this->alpha($kop, 106, 113));
+        $issueDate = $this->readRequiredDate($this->alpha($kop, 162, 169), 'KOP order date');
+        $deliveryDate = $this->readDate($this->alpha($kop, 106, 113), 'KOP, Liefertermin');
         $salesOrderId = $this->alpha($kop, 91, 105) ?: null;
 
         $buyerName = $this->alpha($kop, 170, 209);
@@ -174,7 +173,7 @@ final class UglParser {
             $label = $this->alpha($poz, 26, 105);
             $reason = $label !== '' ? $label : ($reasonCode?->label() ?? 'Zuschlag');
             $order->addAllowanceCharge(
-                AllowanceCharge::surcharge($this->money($poz, 117, 127, 2, $currency), $reason, $reasonCode, null, null)
+                AllowanceCharge::surcharge($this->money($poz, 117, 127, 2, $currency, 'POZ', 'Zuschlagsbetrag'), $reason, $reasonCode, null, null)
             );
         }
 
@@ -185,20 +184,23 @@ final class UglParser {
      * @param  list<string>  $texts  POT records belonging to this position
      */
     private function parseLine(string $record, CurrencyCode $currency, array $texts = []): OrderLine {
-        $id = (string) (int) $this->num($record, 4, 13, 0);
+        $id = (string) (int) $this->num($record, 4, 13, 0, 'POA', 'Positionsnummer');
+        $place = "Position {$id}";
         $unit = $this->alpha($record, 184, 186);
+        $taxPercent = $this->num($record, 189, 193, 2, $place, 'Steuersatz', false);
+        $priceUnit = $this->readDigits($this->alpha($record, 141, 141), $place, 'Preiseinheit', false);
 
         return new OrderLine(
             id: $id,
-            quantity: $this->num($record, 39, 49, 3),
+            quantity: $this->num($record, 39, 49, 3, $place, 'Menge'),
             unitCode: $this->readUnitCode(self::UNIT_MAP[$unit] ?? $unit, $id),
-            netAmount: $this->money($record, 142, 152, 2, $currency),
+            netAmount: $this->money($record, 142, 152, 2, $currency, $place, 'Positionswert'),
             itemName: $this->alpha($record, 50, 89),
-            unitPrice: $this->money($record, 130, 140, 2, $currency),
+            unitPrice: $this->money($record, 130, 140, 2, $currency, $place, 'Einzelpreis'),
             itemDescription: $this->alpha($record, 90, 129) ?: null,
             sellersItemId: $this->alpha($record, 24, 38) ?: null,
-            taxPercent: ($tax = $this->num($record, 189, 193, 2)) > 0 ? $tax : null,
-            baseQuantity: self::PRICE_UNITS[$this->alpha($record, 141, 141)] ?? null,
+            taxPercent: $taxPercent > 0 ? $taxPercent : null,
+            baseQuantity: self::PRICE_UNITS[$priceUnit ?? 0] ?? null,
             note: $this->joinTexts($texts)
         );
     }
@@ -233,36 +235,17 @@ final class UglParser {
         return $this->decode(substr($record, $from - 1, $to - $from + 1));
     }
 
-    /** Reads a numeric field with implicit decimals. */
     /**
      * Betragsfeld mit impliziten Nachkommastellen -> Money (kein float-Zwischenschritt).
      */
-    private function money(string $record, int $from, int $to, int $decimals, CurrencyCode $currency): Money {
-        $raw = trim(substr($record, $from - 1, $to - $from + 1));
-        if ($raw === '' || !ctype_digit($raw)) {
-            return Money::zero($currency);
-        }
+    private function money(string $record, int $from, int $to, int $decimals, CurrencyCode $currency, string $place, string $field): Money {
+        $digits = $this->readDigits(substr($record, $from - 1, $to - $from + 1), $place, $field) ?? 0;
 
-        return Money::ofMinor((int) $raw, $currency, $decimals)->withScale($currency->getDefaultFractionDigits());
+        return Money::ofMinor($digits, $currency, $decimals)->withScale($currency->getDefaultFractionDigits());
     }
 
-    private function num(string $record, int $from, int $to, int $decimals): float {
-        $raw = trim(substr($record, $from - 1, $to - $from + 1));
-        if ($raw === '' || !ctype_digit($raw)) {
-            return 0.0;
-        }
-
-        return (int) $raw / (10 ** $decimals);
-    }
-
-    private function date(string $value): ?DateTimeImmutable {
-        $value = trim($value);
-        if (!preg_match('/^\d{8}$/', $value)) {
-            return null;
-        }
-        $date = DateTimeImmutable::createFromFormat('!Ymd', $value);
-
-        return $date !== false ? $date : null;
+    private function num(string $record, int $from, int $to, int $decimals, string $place, string $field, bool $required = true): float {
+        return ($this->readDigits(substr($record, $from - 1, $to - $from + 1), $place, $field, $required) ?? 0) / (10 ** $decimals);
     }
 
     /** Decodes a single-byte UGL field value to UTF-8. */
