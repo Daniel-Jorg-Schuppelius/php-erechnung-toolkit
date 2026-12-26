@@ -13,10 +13,11 @@ declare(strict_types=1);
 namespace Tests\Validators;
 
 use ERechnungToolkit\Enums\{GaebFormat, GaebPhase};
-use ERechnungToolkit\Generators\GaebDaXmlGenerator;
+use ERechnungToolkit\Generators\{GaebDaXmlGenerator, GaebWriter};
 use ERechnungToolkit\Helper\Gaeb\{GaebTakeoffCalculator, GaebTakeoffRecord};
 use ERechnungToolkit\Parsers\GaebReader;
 use ERechnungToolkit\Validators\GaebSchemaValidator;
+use InvalidArgumentException;
 use Tests\Contracts\BaseTestCase;
 
 /**
@@ -65,10 +66,15 @@ class GaebConformanceTest extends BaseTestCase {
         );
         $this->skipWithout($files, 'die Schemavalidierung');
 
+        // Die BVBS-Prüfdateien "Texterstellung" 3.2 tragen Zusatzelemente des
+        // Programms, das sie geschrieben hat, im Namensraum "MWM". Das Schema
+        // lässt sie nicht zu; an den GAEB-Teilen der Datei ändert das nichts.
+        $foreign = static fn (string $error): bool => str_starts_with($error, "Element '{MWM}");
+
         $validator = new GaebSchemaValidator;
         foreach ($files as $file) {
-            $xml = (string) file_get_contents($file);
-            $this->assertSame([], $validator->validate($xml), basename($file) . ' ist nicht schemavalide.');
+            $errors = $validator->validate((string) file_get_contents($file));
+            $this->assertSame([], array_values(array_filter($errors, static fn (string $error): bool => !$foreign($error))), basename($file) . ' ist nicht schemavalide.');
         }
     }
 
@@ -336,20 +342,21 @@ class GaebConformanceTest extends BaseTestCase {
      * Empfänger dann leise falsch rechnet. Deshalb steht der Verlust im
      * Protokoll, und dieser Test hält fest, dass er dort **auch wirklich
      * steht**.
+     *
+     * Die AVA-Prüfdateien nummerieren mit 10 Stellen und fehlen hier deshalb:
+     * Sie passen nicht in GAEB 90 (siehe nächster Test).
      */
     public function test_conversion_to_gaeb90_reports_the_lost_assignments(): void {
-        $files = $this->files('pruefdateien/extracted/*AVA*.{X86,x86}');
+        $files = $this->files('musterdateien/*2008-00{2,4}.X86');
         $this->skipWithout($files, 'die Verlustmeldung beim Formatwechsel');
 
         foreach ($files as $file) {
             $name = basename($file);
             $source = (new GaebReader)->read((string) file_get_contents($file), $name);
             $phase = GaebPhase::fromCode($source->getPhaseCode());
-            if ($phase === null) {
-                continue;
-            }
+            $this->assertNotNull($phase, $name . ': Austauschphase nicht erkannt.');
 
-            $result = (new \ERechnungToolkit\Generators\GaebWriter)->write($source, GaebFormat::Gaeb90, $phase);
+            $result = (new GaebWriter)->write($source, GaebFormat::Gaeb90, $phase);
 
             $mentionsCatalogues = array_filter(
                 $result['losses'],
@@ -360,6 +367,30 @@ class GaebConformanceTest extends BaseTestCase {
             // Und die erzeugte Datei ist trotzdem brauchbar - der Verlust ist
             // benannt, nicht fatal.
             $this->assertNotSame('', trim($result['content']), $name . ': GAEB-90-Ausgabe ist leer.');
+        }
+    }
+
+    /**
+     * GAEB 90 hat für die Ordnungszahl 9 Stellen. Die AVA-Prüfdateien brauchen
+     * 10, die der Bauausführung 11. Gekürzt zeigten sie auf andere Positionen,
+     * und beim Zurücklesen fehlten viele davon - also keine Datei.
+     */
+    public function test_official_files_with_longer_ordinals_are_refused_for_gaeb90(): void {
+        $files = $this->files('pruefdateien/extracted/*{AVA,Bauausfuehrung}*.{X81,X83,X84,X86,x81,x83,x84,x86}');
+        $this->skipWithout($files, 'die Ablehnung zu langer Ordnungszahlen');
+
+        foreach ($files as $file) {
+            $name = basename($file);
+            $source = (new GaebReader)->read((string) file_get_contents($file), $name);
+            $phase = GaebPhase::fromCode($source->getPhaseCode());
+            $this->assertNotNull($phase, $name . ': Austauschphase nicht erkannt.');
+
+            try {
+                (new GaebWriter)->write($source, GaebFormat::Gaeb90, $phase);
+                $this->fail($name . ': Die zu langen Ordnungszahlen wurden geschrieben.');
+            } catch (InvalidArgumentException $e) {
+                $this->assertStringContainsString('Ordnungszahlen passen nicht in GAEB 90', $e->getMessage(), $name);
+            }
         }
     }
 
