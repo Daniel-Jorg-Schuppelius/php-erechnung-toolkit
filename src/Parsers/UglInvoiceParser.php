@@ -13,6 +13,7 @@ declare(strict_types=1);
 namespace ERechnungToolkit\Parsers;
 
 use CommonToolkit\Enums\CurrencyCode;
+use CommonToolkit\Helper\FileSystem\File;
 use CommonToolkit\ValueObjects\Money;
 use DateTimeImmutable;
 use ERechnungToolkit\Entities\{OrderLine, UglInvoice};
@@ -84,11 +85,11 @@ final class UglInvoiceParser {
      * Parses a UGL invoice from a file.
      */
     public function parseFile(string $filePath): UglInvoice {
-        if (!file_exists($filePath)) {
+        if (!File::exists($filePath)) {
             $this->logErrorAndThrow(InvalidArgumentException::class, "File not found: {$filePath}");
         }
-        $content = file_get_contents($filePath);
-        if ($content === false) {
+        $content = File::tryRead($filePath);
+        if ($content === null) {
             $this->logErrorAndThrow(RuntimeException::class, "Failed to read file: {$filePath}");
         }
 

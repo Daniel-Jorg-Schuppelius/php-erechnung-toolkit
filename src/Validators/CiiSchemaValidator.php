@@ -12,6 +12,7 @@ declare(strict_types=1);
 
 namespace ERechnungToolkit\Validators;
 
+use CommonToolkit\Helper\FileSystem\File;
 use ERechnungToolkit\Exceptions\MalformedXmlException;
 use ERechnungToolkit\Helper\XmlLoader;
 
@@ -47,7 +48,7 @@ final class CiiSchemaValidator {
      * Prüft, ob das gebündelte CII-Schema verfügbar ist.
      */
     public function isAvailable(): bool {
-        return is_file($this->schemaDir . DIRECTORY_SEPARATOR . self::SCHEMA);
+        return File::isFile($this->schemaDir . DIRECTORY_SEPARATOR . self::SCHEMA);
     }
 
     /**
@@ -80,7 +81,7 @@ final class CiiSchemaValidator {
             }
 
             $xsd = $this->schemaDir . DIRECTORY_SEPARATOR . self::SCHEMA;
-            if (!is_file($xsd)) {
+            if (!File::isFile($xsd)) {
                 return ["CII-Schema-Datei nicht gefunden: {$xsd}"];
             }
 
@@ -102,11 +103,11 @@ final class CiiSchemaValidator {
      * @return list<string>
      */
     public function validateFile(string $filePath): array {
-        if (!is_file($filePath)) {
+        if (!File::isFile($filePath)) {
             return ["Datei nicht gefunden: {$filePath}"];
         }
-        $xml = file_get_contents($filePath);
-        if ($xml === false) {
+        $xml = File::tryRead($filePath);
+        if ($xml === null) {
             return ["Datei konnte nicht gelesen werden: {$filePath}"];
         }
 

@@ -12,8 +12,10 @@ declare(strict_types=1);
 
 namespace ERechnungToolkit\Generators;
 
+use CommonToolkit\Helper\FileSystem\File;
 use ERechnungToolkit\Entities\{Document, SupportingDocument};
 use ERechnungToolkit\Enums\ERechnungProfile;
+use ERRORToolkit\Exceptions\FileSystemException;
 use ERRORToolkit\Traits\ErrorLog;
 
 /**
@@ -169,7 +171,13 @@ final class ZugferdPdfGenerator {
             return false;
         }
 
-        return file_put_contents($outputPath, $pdfBytes) !== false;
+        try {
+            File::write($outputPath, $pdfBytes);
+        } catch (FileSystemException) {
+            return false;
+        }
+
+        return true;
     }
 
     /**

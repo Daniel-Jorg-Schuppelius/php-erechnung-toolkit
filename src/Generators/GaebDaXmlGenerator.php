@@ -12,6 +12,7 @@ declare(strict_types=1);
 
 namespace ERechnungToolkit\Generators;
 
+use CommonToolkit\Helper\Data\NumberHelper;
 use CommonToolkit\ValueObjects\Money;
 use DOMDocument;
 use DOMElement;
@@ -1374,7 +1375,7 @@ final class GaebDaXmlGenerator {
     }
 
     private function num(string $value): string {
-        return rtrim(rtrim(number_format((float) $value, 4, '.', ''), '0'), '.') ?: '0';
+        return NumberHelper::toUSFormat((float) $value, 4, trimTrailingZeros: true);
     }
 
     private function textElement(DOMDocument $dom, string $name, string $value): DOMElement {

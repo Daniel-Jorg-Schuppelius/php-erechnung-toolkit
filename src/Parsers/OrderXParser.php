@@ -13,6 +13,7 @@ declare(strict_types=1);
 namespace ERechnungToolkit\Parsers;
 
 use CommonToolkit\Enums\CurrencyCode;
+use CommonToolkit\Helper\FileSystem\File;
 use CommonToolkit\ValueObjects\Money;
 use DateTimeImmutable;
 use DOMDocument;
@@ -69,11 +70,11 @@ final class OrderXParser {
      * Parses an Order-X document from a file.
      */
     public function parseFile(string $filePath): Order {
-        if (!file_exists($filePath)) {
+        if (!File::exists($filePath)) {
             $this->logErrorAndThrow(InvalidArgumentException::class, "File not found: {$filePath}");
         }
-        $xml = file_get_contents($filePath);
-        if ($xml === false) {
+        $xml = File::tryRead($filePath);
+        if ($xml === null) {
             $this->logErrorAndThrow(RuntimeException::class, "Failed to read file: {$filePath}");
         }
         return $this->parse($xml);

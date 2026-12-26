@@ -12,6 +12,7 @@ declare(strict_types=1);
 
 namespace ERechnungToolkit\Validators;
 
+use CommonToolkit\Helper\FileSystem\{File, Folder};
 use ERechnungToolkit\Exceptions\MalformedXmlException;
 use ERechnungToolkit\Helper\XmlLoader;
 use ERRORToolkit\Traits\ErrorLog;
@@ -66,7 +67,7 @@ final class GaebSchemaValidator {
      * Prüft, ob die gebündelten GAEB-Schemas verfügbar sind.
      */
     public function isAvailable(): bool {
-        return is_dir($this->schemaDir) && $this->availableSchemas() !== [];
+        return Folder::isDirectory($this->schemaDir) && $this->availableSchemas() !== [];
     }
 
     /**
@@ -196,12 +197,12 @@ final class GaebSchemaValidator {
      * @return list<string>
      */
     public function validateFile(string $filePath): array {
-        if (!is_file($filePath)) {
+        if (!File::isFile($filePath)) {
             return ["Datei nicht gefunden: {$filePath}"];
         }
 
-        $xml = file_get_contents($filePath);
-        if ($xml === false) {
+        $xml = File::tryRead($filePath);
+        if ($xml === null) {
             return ["Datei konnte nicht gelesen werden: {$filePath}"];
         }
 
@@ -280,13 +281,8 @@ final class GaebSchemaValidator {
             return $this->schemas;
         }
 
-        $files = glob($this->schemaDir . DIRECTORY_SEPARATOR . 'GAEB_DA_XML_*.xsd');
-        if ($files === false) {
-            return $this->schemas = [];
-        }
-
         $found = [];
-        foreach ($files as $path) {
+        foreach ($this->schemaFiles('GAEB_DA_XML_*.xsd') as $path) {
             if (preg_match(self::FILE_PATTERN, basename($path), $matches) !== 1) {
                 continue;
             }
@@ -302,6 +298,15 @@ final class GaebSchemaValidator {
         ksort($found);
 
         return $this->schemas = $found;
+    }
+
+    /**
+     * Schemadateien zu einem Muster; ohne Schemaordner keine.
+     *
+     * @return array<string>
+     */
+    private function schemaFiles(string $pattern): array {
+        return Folder::isDirectory($this->schemaDir) ? Folder::findByPattern($this->schemaDir, $pattern) : [];
     }
 
     /** Phase einer 3.1-Datei: sie steht dort ausschließlich im Element `DP`. */
@@ -322,7 +327,7 @@ final class GaebSchemaValidator {
      */
     private function legacySchemaFile(string $phase, ?string $edition = null): ?string {
         $prefix = $phase === '84' ? 'GAEB_DA_XML_84_3.1_' : 'GAEB_DA_XML_3.1_';
-        $files = glob($this->schemaDir . DIRECTORY_SEPARATOR . $prefix . '*.xsd') ?: [];
+        $files = $this->schemaFiles($prefix . '*.xsd');
         if ($files === []) {
             return null;
         }
