@@ -12,6 +12,8 @@ declare(strict_types=1);
 
 namespace ERechnungToolkit\Enums;
 
+use InvalidArgumentException;
+
 /**
  * VAT Category Code according to UNCL5305 (EN 16931).
  *
@@ -123,6 +125,25 @@ enum TaxCategory: string {
     /** Wie {@see hasRate()} für einen Code; ein unbekannter behält seinen Satz. */
     public static function codeHasRate(string $code): bool {
         return self::tryFrom($code)?->hasRate() ?? true;
+    }
+
+    /**
+     * Steuersatz einer neuen Position oder eines neuen Nachlasses: ohne Angabe
+     * der übliche der Kategorie. Z, E, AE, K und G verlangen 0 (BR-Z-05, BR-E-05,
+     * BR-AE-05, BR-IC-05, BR-G-05) - ein anderer Satz wiese Steuer aus, die
+     * niemand schuldet. Bei O zählt der Satz nicht, er wird nie ausgegeben.
+     *
+     * @throws InvalidArgumentException wenn die Kategorie den Satz nicht zulässt
+     */
+    public function rateFor(?float $percent): float {
+        if ($percent === null) {
+            return $this->defaultRate();
+        }
+        if ($this->hasRate() && !$this->isTaxable() && $percent !== 0.0) {
+            throw new InvalidArgumentException("Steuerkategorie {$this->value} verlangt den Satz 0, angegeben sind {$percent} %.");
+        }
+
+        return $percent;
     }
 
     /**

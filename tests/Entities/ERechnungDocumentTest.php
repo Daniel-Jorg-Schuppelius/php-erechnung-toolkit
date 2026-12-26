@@ -15,8 +15,10 @@ namespace Tests\Entities;
 use CommonToolkit\Enums\CurrencyCode;
 use CommonToolkit\ValueObjects\Money;
 use DateTimeImmutable;
-use ERechnungToolkit\Entities\{AllowanceCharge, Document, InvoiceLine, Party, PaymentTerms, PostalAddress, TaxSubtotal};
+use ERechnungToolkit\Builders\ERechnungDocumentBuilder;
+use ERechnungToolkit\Entities\{AllowanceCharge, Document, InvoiceLine, MonetaryTotal, Party, PaymentTerms, PostalAddress, TaxSubtotal};
 use ERechnungToolkit\Enums\{ERechnungProfile, InvoiceType, NoteSubjectCode, TaxCategory, UnitCode};
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\Contracts\BaseTestCase;
 
 /**
@@ -367,5 +369,100 @@ class ERechnungDocumentTest extends BaseTestCase {
         $this->assertSame('0002', $party->getLegalRegistrationScheme());
         $this->assertNull($this->buyer->getLegalRegistrationId(), 'with…() liefert eine Kopie');
         $this->assertSame('991-33333TEST-33', $this->buyer->withLeitwegId(' 991-33333test-33')->getEndpointId());
+    }
+
+    /** @return array<string, array{callable(Document): mixed}> */
+    public static function changesAfterTheTotals(): array {
+        return [
+            'Befreiungsgrund' => [static fn (Document $document): Document => $document->setTaxExemption('Steuerfrei')],
+            'Zuschlag und Nachlass' => [static fn (Document $document): Document => $document
+                ->addAllowanceCharge(AllowanceCharge::shipping(Money::of('5.00', CurrencyCode::Euro)))
+                ->addAllowanceCharge(AllowanceCharge::discount(Money::of('5.00', CurrencyCode::Euro)))],
+            'Neuberechnung' => [static fn (Document $document) => $document->recalculateTotals()],
+        ];
+    }
+
+    /** @param callable(Document): mixed $change */
+    #[DataProvider('changesAfterTheTotals')]
+    public function test_prepaid_and_rounding_amount_survive_a_recalculation(callable $change): void {
+        $euro = static fn (string $amount): Money => Money::of($amount, CurrencyCode::Euro);
+        $document = Document::create('SR-1', new DateTimeImmutable('2026-12-01'), $this->seller, $this->buyer)
+            ->addLine(InvoiceLine::create('1', 'Restleistung', 1, $euro('100.00')))
+            ->setMonetaryTotal(new MonetaryTotal($euro('100.00'), $euro('100.00'), $euro('119.00'), $euro('69.02'), prepaidAmount: $euro('50.00'), payableRoundingAmount: $euro('0.02')));
+
+        $change($document);
+
+        $total = $document->getMonetaryTotal();
+        $this->assertSame('50.00', $total?->getPrepaidAmount()->getAmount());
+        $this->assertSame('0.02', $total->getPayableRoundingAmount()->getAmount());
+        $this->assertSame('69.02', $document->getPayableAmount()->getAmount());
+    }
+
+    public function test_prepaid_amount_can_be_set_and_taken_back(): void {
+        $document = Document::create('SR-2', new DateTimeImmutable('2026-12-01'), $this->seller, $this->buyer)
+            ->setPrepaidAmount(Money::of('19.00', CurrencyCode::Euro))
+            ->addLine(InvoiceLine::create('1', 'Restleistung', 1, Money::of('100.00', CurrencyCode::Euro)));
+
+        $this->assertSame('100.00', $document->getPayableAmount()->getAmount());
+        $this->assertSame('119.00', $document->setPrepaidAmount(null)->getPayableAmount()->getAmount());
+    }
+
+    /**
+     * BR-CO-26 verlangt BT-29, BT-30 oder BT-31; die Steuernummer (BT-32) oder die
+     * USt-IdNr. verlangen dagegen die Regeln der Kategorie (BR-S-02, BR-E-02 ...),
+     * ausgenommen "nicht steuerbar".
+     *
+     * @return array<string, array{Party, TaxCategory, list<string>}>
+     */
+    public static function sellerIdentities(): array {
+        $unidentified = 'BT-29/BT-30/BT-31: Seller identifier, legal registration or VAT ID is mandatory (BR-CO-26)';
+        $untaxed = 'BT-31/BT-32: Seller VAT ID or tax registration number is mandatory';
+
+        return [
+            'USt-IdNr.' => [new Party('Muster GmbH', vatId: 'DE123456789'), TaxCategory::STANDARD, []],
+            'Kennung, nicht steuerbar' => [new Party('Muster GmbH', legalEntityId: '4000001543212'), TaxCategory::OUT_OF_SCOPE, []],
+            'Registernummer, nicht steuerbar' => [new Party('Muster GmbH', legalRegistrationId: 'HRB 12345'), TaxCategory::OUT_OF_SCOPE, []],
+            'Kennung und Steuernummer' => [new Party('Muster GmbH', taxRegistrationId: '201/123/45678', legalEntityId: '201/123/45678'), TaxCategory::EXEMPT, []],
+            'nur Kennung' => [new Party('Muster GmbH', legalEntityId: '4000001543212'), TaxCategory::EXEMPT, [$untaxed]],
+            'nur Steuernummer' => [new Party('Muster GmbH', taxRegistrationId: '201/123/45678'), TaxCategory::STANDARD, [$unidentified]],
+            'nichts' => [new Party('Muster GmbH'), TaxCategory::STANDARD, [$unidentified, $untaxed]],
+        ];
+    }
+
+    /** @param list<string> $expected */
+    #[DataProvider('sellerIdentities')]
+    public function test_validation_of_the_seller_identity(Party $seller, TaxCategory $category, array $expected): void {
+        $document = Document::create('R-1', new DateTimeImmutable('2026-12-01'), $seller, $this->buyer)
+            ->addLine(InvoiceLine::create('1', 'Beratung', 1, Money::of('100.00', CurrencyCode::Euro), taxCategory: $category));
+
+        $this->assertSame($expected, $document->validate());
+    }
+
+    public function test_an_order_reference_does_not_replace_the_buyer_reference_of_an_x_rechnung(): void {
+        $document = ERechnungDocumentBuilder::create('XR-1')
+            ->withProfile(ERechnungProfile::XRECHNUNG)
+            ->withSeller('Muster GmbH', 'DE123456789')
+            ->withSellerEndpoint('rechnung@muster.example', 'EM')
+            ->withBuyer('Kunde AG')
+            ->withBuyerEndpoint('eingang@kunde.example', 'EM')
+            ->withOrderReference('PO-4711')
+            ->addLine('Beratung', 1, 100.00);
+
+        $this->assertSame(['BT-10: Buyer reference (Leitweg-ID) is mandatory for XRechnung (BR-DE-15)'], $document->build()->validate());
+        $this->assertSame([], $document->withBuyerReference('K-4711')->build()->validate());
+    }
+
+    public function test_validation_reports_tax_rates_and_incomplete_direct_debits(): void {
+        $document = ERechnungDocumentBuilder::xrechnung('XR-1', 'K-4711')
+            ->withSeller('Muster GmbH', 'DE123456789')
+            ->withSellerEndpoint('rechnung@muster.example', 'EM')
+            ->withBuyer('Kunde AG')
+            ->withBuyerEndpoint('eingang@kunde.example', 'EM')
+            ->withSepaDirectDebit('MANDAT-1')
+            ->addInvoiceLine(new InvoiceLine('1', 1.0, UnitCode::PIECE, Money::of('100.00', CurrencyCode::Euro), 'Bauleistung', Money::of('100.00', CurrencyCode::Euro), TaxCategory::REVERSE_CHARGE, 19.0))
+            ->build();
+
+        $codes = array_map(static fn (string $error): string => explode(':', $error)[0], $document->validate());
+        $this->assertSame(['BR-AE-05', 'BR-DE-30', 'BR-DE-31'], $codes);
     }
 }

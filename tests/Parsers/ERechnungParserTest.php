@@ -548,10 +548,8 @@ class ERechnungParserTest extends BaseTestCase {
     public function test_parse_real_x_rechnung_sample(): void {
         $samplePath = __DIR__ . '/../../.samples/E-Rechnung/01.01a-INVOICE_ubl.xml';
 
-        if (!file_exists($samplePath)) {
-            $this->markTestSkipped('XRechnung sample file not found');
-        }
-
+        // Die Datei liegt im Repo; fehlt sie, ist das ein Fehler und kein Grund zum Überspringen.
+        $this->assertFileExists($samplePath);
         $doc = $this->parser->parseFile($samplePath);
 
         // Document metadata

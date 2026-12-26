@@ -12,26 +12,30 @@ declare(strict_types=1);
 
 namespace Tests\Generators;
 
+use Composer\Autoload\ClassLoader;
 use DateTimeImmutable;
 use DOMDocument;
 use DOMXPath;
-use ERechnungToolkit\Builders\ERechnungDocumentBuilder;
+use ERechnungToolkit\Builders\{ERechnungDocumentBuilder, OrderBuilder};
 use ERechnungToolkit\Entities\{Document, SupportingDocument};
 use ERechnungToolkit\Enums\{AttachmentMimeCode, AugmentFailure, ERechnungProfile};
 use ERechnungToolkit\Exceptions\AugmentException;
-use ERechnungToolkit\Generators\{ERechnungGenerator, ZugferdPdfAugmenter, ZugferdPdfGenerator};
+use ERechnungToolkit\Generators\{ERechnungGenerator, OrderXPdfGenerator, ZugferdPdfAugmenter, ZugferdPdfGenerator};
 use ERechnungToolkit\Helper\SupportingDocumentXml;
 use ERechnungToolkit\Parsers\{ERechnungParser, ZugferdPdfParser};
+use ERRORToolkit\LoggerRegistry;
 use PDFToolkit\Entities\PDFContent;
 use PDFToolkit\Helper\{PDFHelper, PDFSecurityHelper};
 use PDFToolkit\Writers\ZugferdWriter;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
+use Psr\Log\AbstractLogger;
+use Stringable;
 use Tests\Contracts\BaseTestCase;
 
 /**
  * Ergänzung einer vorhandenen ZUGFeRD-PDF: neue XML unter dem alten Namen,
  * Unterlagen und Fremdanhänge als Supplement, Seiten unverändert.
- * Braucht php-pdf-toolkit ab 0.31; mit älteren Fassungen bleibt nur der
- * Test der Meldung „nicht verfügbar“.
+ * Braucht php-pdf-toolkit ab 0.31 mit pdfdetach und mutool.
  */
 class ZugferdPdfAugmenterTest extends BaseTestCase {
     private ZugferdPdfAugmenter $augmenter;
@@ -51,13 +55,40 @@ class ZugferdPdfAugmenterTest extends BaseTestCase {
         rmdir($this->workDir);
     }
 
+    #[RunInSeparateProcess]
     public function test_missing_toolkit_is_reported(): void {
-        if ($this->augmenter->isAvailable()) {
-            $this->markTestSkipped('php-pdf-toolkit >= 0.31 ist installiert');
+        // Als wäre php-pdf-toolkit nicht installiert: Seine Klassen lassen sich in diesem Prozess nicht laden.
+        foreach (ClassLoader::getRegisteredLoaders() as $loader) {
+            $loader->unregister();
+            spl_autoload_register(static function (string $class) use ($loader): void {
+                if (!str_starts_with($class, 'PDFToolkit\\')) {
+                    $loader->loadClass($class);
+                }
+            });
         }
+        $logger = new class extends AbstractLogger {
+            /** @var list<string> */
+            public array $messages = [];
 
+            public function log($level, string|Stringable $message, array $context = []): void {
+                $this->messages[] = (string) $message;
+            }
+        };
+        LoggerRegistry::setLogger($logger);
+
+        $this->assertFalse($this->augmenter->isAvailable());
         $this->assertSame(AugmentFailure::PDF_TOOLKIT_UNAVAILABLE, $this->augmenter->canAugment($this->workDir . '/rechnung.pdf'));
         $this->assertRejected(AugmentFailure::PDF_TOOLKIT_UNAVAILABLE, $this->workDir . '/rechnung.pdf');
+
+        // Der Rat in der Meldung muss ein Paket nennen, das es gibt.
+        $this->assertNull((new ZugferdPdfGenerator)->generate($this->invoice('RE-2026-0299', ERechnungProfile::EN16931)));
+        $this->assertNull((new OrderXPdfGenerator)->generate(OrderBuilder::create('B-1')->withBuyer('Kunde AG')->withSeller('Verkäufer GmbH')->addLine('Ware', 1, 10.0)->build()));
+        $this->assertNull((new ZugferdPdfParser)->extractXmlFromString('%PDF-1.7'));
+        $advice = array_values(array_filter($logger->messages, static fn (string $message): bool => str_contains($message, 'composer require')));
+        $this->assertCount(3, $advice);
+        foreach ($advice as $message) {
+            $this->assertStringContainsString('composer require daniel-jorg-schuppelius/php-pdf-toolkit', $message);
+        }
     }
 
     public function test_augmented_pdf_carries_the_new_xml_and_files(): void {

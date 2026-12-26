@@ -80,7 +80,7 @@ enum AllowanceChargeReasonCode: string {
     /** Freight charge (Frachtkosten) */
     case FREIGHT = 'FC';
 
-    /** Insurance (Versicherung) */
+    /** Insurance (Versicherung); UNTDID 7161 has no code for it, see {@see code()} */
     case INSURANCE = 'INS';
 
     /** Packing (Verpackung) */
@@ -90,22 +90,22 @@ enum AllowanceChargeReasonCode: string {
     case HANDLING = 'HD';
 
     /** Pickup (Abholung) */
-    case PICKUP = 'PI';
+    case PICKUP = 'ADT';
 
     /** Delivery (Lieferung) */
     case DELIVERY = 'DL';
 
     /** Testing (Prüfung) */
-    case TESTING = 'TST';
+    case TESTING = 'TAC';
 
     /** Advertising (Werbung) */
-    case ADVERTISING = 'ADR';
+    case ADVERTISING = 'AA';
 
-    /** Customs duties (Zollgebühren) */
-    case CUSTOMS = 'AAA';
+    /** Customs duties (Zollgebühren); UNTDID 7161 has no code for it, see {@see code()} */
+    case CUSTOMS = 'CUS';
 
     /** Environmental protection service */
-    case ENVIRONMENTAL = 'ABL';
+    case ENVIRONMENTAL = 'AEV';
 
     /**
      * Returns the German label.
@@ -141,6 +141,18 @@ enum AllowanceChargeReasonCode: string {
             self::ADVERTISING => 'Werbung',
             self::CUSTOMS => 'Zollgebühren',
             self::ENVIRONMENTAL => 'Umweltschutzservice',
+        };
+    }
+
+    /**
+     * Code für die Ausgabe (BT-98, BT-105); null, wenn die Codeliste den Grund
+     * nicht kennt. Dann steht er nur als Text im Beleg (BR-CO-22), denn ein
+     * erfundener Code verletzte BR-CL-20.
+     */
+    public function code(): ?string {
+        return match ($this) {
+            self::INSURANCE, self::CUSTOMS => null,
+            default => $this->value,
         };
     }
 

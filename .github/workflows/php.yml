@@ -51,6 +51,17 @@ jobs:
     - name: Audit dependencies
       run: composer audit --no-dev --abandoned=report
 
+    # Die Lock-Datei steht wegen PHP 8.2 auf pdf-toolkit 0.35; neuere Fassungen
+    # verlangen 8.3. Ab dort laeuft die Suite deshalb mit dem Stand, den
+    # Anwendungen einsetzen (samt common-toolkit und symfony/process) - die
+    # Anbindung haengt an Klassennamen, ein Bruch faellt sonst nirgends auf.
+    - name: Aktuelles pdf-toolkit (ab PHP 8.3)
+      if: matrix.php-version != '8.2'
+      run: |
+        composer config platform.php ${{ matrix.php-version }}.0
+        composer update daniel-jorg-schuppelius/php-pdf-toolkit --with-all-dependencies --prefer-dist --no-progress --no-interaction
+        composer show daniel-jorg-schuppelius/php-pdf-toolkit | grep -E '^versions'
+
     - name: Dump Autoload
       run: composer dump-autoload -o
 
@@ -63,8 +74,25 @@ jobs:
     - name: Static analysis (PHPStan)
       run: composer run-script lint
 
+    # pdfdetach und pdfinfo (poppler), mutool und Java: Ohne sie ueberspraengen
+    # sich die ZUGFeRD- und KoSIT-Tests.
+    - name: Systemwerkzeuge fuer die Tests
+      run: |
+        missing=()
+        command -v pdfdetach >/dev/null || missing+=(poppler-utils)
+        command -v mutool >/dev/null || missing+=(mupdf-tools)
+        command -v java >/dev/null || missing+=(default-jre-headless)
+        if ((${#missing[@]})); then
+          sudo apt-get update -q
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y "${missing[@]}"
+        fi
+        pdfdetach -v 2>&1 | head -1; mutool -v 2>&1 | head -1; java -version 2>&1 | head -1
+
+    # Ein uebersprungener Test laesst den Lauf scheitern: Der Workflow stellt
+    # alles bereit, was die Tests brauchen. Ausgenommen ist nur das GAEB-Material,
+    # das nicht weitergegeben werden darf (docs/GAEB/referenzmaterial.md).
     - name: Run test suite
-      run: composer run-script test
+      run: vendor/bin/phpunit --exclude-group gaeb-referenz --fail-on-skipped --display-skipped
 
   # Geheimnis-Suche: gitleaks prueft die Commits, die ein Push bzw. Pull Request
   # neu bringt. Die eigenen define()-Regeln stehen in .gitleaks.toml. Ohne

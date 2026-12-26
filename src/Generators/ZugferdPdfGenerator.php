@@ -23,7 +23,7 @@ use ERRORToolkit\Traits\ErrorLog;
  *
  * Erstellt PDF/A-3 konforme Dateien mit eingebetteter XML-Rechnung.
  *
- * Voraussetzung: dschuppelius/php-pdf-toolkit muss installiert sein.
+ * Voraussetzung: daniel-jorg-schuppelius/php-pdf-toolkit muss installiert sein.
  *
  * Beispiel:
  * ```php
@@ -68,7 +68,7 @@ final class ZugferdPdfGenerator {
      */
     public function generate(Document $invoice, ?string $visualHtml = null, array $options = []): ?string {
         if (!$this->isAvailable()) {
-            $this->logError('ZUGFeRD PDF generation requires dschuppelius/php-pdf-toolkit. Install with: composer require dschuppelius/php-pdf-toolkit');
+            $this->logError('ZUGFeRD PDF generation requires daniel-jorg-schuppelius/php-pdf-toolkit. Install with: composer require daniel-jorg-schuppelius/php-pdf-toolkit');
             return null;
         }
 

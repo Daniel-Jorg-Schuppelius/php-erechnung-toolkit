@@ -12,13 +12,15 @@ declare(strict_types=1);
 
 namespace ERechnungToolkit\Peppol;
 
+use CommonToolkit\Enums\RoundingMode;
 use CommonToolkit\Helper\FileSystem\File;
+use CommonToolkit\ValueObjects\Decimal;
 use DOMDocument;
 use DOMElement;
 use DOMNode;
 use DOMXPath;
 use ERechnungToolkit\Contracts\ValidatorInterface;
-use ERechnungToolkit\Enums\{AttachmentMimeCode, ERechnungProfile, ValidationSeverity};
+use ERechnungToolkit\Enums\{AttachmentMimeCode, ERechnungProfile, TaxCategory, ValidationSeverity};
 use ERechnungToolkit\Exceptions\MalformedXmlException;
 use ERechnungToolkit\Generators\UblSerializer;
 use ERechnungToolkit\Helper\XmlLoader;
@@ -38,7 +40,9 @@ use RuntimeException;
  * die meisten Ablehnungen verursachen:
  *
  * - EN 16931 Pflichtfelder BR-01 bis BR-16, BR-62/BR-63 (Schema der elektronischen Adresse);
- * - Summenregeln BR-CO-10 und BR-CO-15;
+ * - Summenregeln BR-CO-10 bis BR-CO-17 und die Steueraufschlüsselung je Kategorie
+ *   (BR-S-01, BR-S-08, BR-Z-09 …), mit der Rundung und Toleranz des Schematrons;
+ * - Codelisten für Rechnungsart, Währung und Steuerkategorie (BR-CL-01, -03, -04, -17, -18);
  * - Peppol-Zusatzregeln PEPPOL-EN16931-R001, -R003, -R004, -R010, -R020, -R053.
  *
  * Für den vollständigen Nachweis kann ein Schematron-Validator injiziert
@@ -63,8 +67,32 @@ final class BisValidator implements ValidatorInterface {
     /** Präfix, das die Customization-ID laut PEPPOL-EN16931-R004 haben muss. */
     public const CUSTOMIZATION_PREFIX = 'urn:cen.eu:en16931:2017';
 
-    /** Toleranz beim Vergleich von Summen (Rundung auf zwei Nachkommastellen). */
-    private const AMOUNT_TOLERANCE = 0.01;
+    /** Kennung der Extension XRechnung in BT-24. */
+    private const XRECHNUNG_EXTENSION = '#conformant#urn:xeinkauf.de:kosit:extension:xrechnung';
+
+    /** Kategorien, die je Steuersatz aufgeschlüsselt werden. */
+    private const RATED_CATEGORIES = ['S', 'L', 'M'];
+
+    /** Regelgruppe je Steuerkategorie; Split Payment (B) hat keine eigenen Rechenregeln. */
+    private const CATEGORY_RULES = [
+        'S' => 'BR-S', 'Z' => 'BR-Z', 'E' => 'BR-E', 'AE' => 'BR-AE', 'K' => 'BR-IC',
+        'G' => 'BR-G', 'O' => 'BR-O', 'L' => 'BR-AF', 'M' => 'BR-AG',
+    ];
+
+    /** UNTDID 1001 für Rechnungen, Stand der Prüfregeln EN 16931 (BR-CL-01). */
+    private const INVOICE_TYPES = '71 80 81 82 84 102 130 202 203 204 211 218 219 295 325 326 331 380 382 383 384 385 386 387 388 389 390 '
+        . '393 394 395 456 457 471 472 473 500 501 502 503 527 553 575 623 633 751 780 817 870 875 876 877 935';
+
+    /** UNTDID 1001 für Gutschriften (BR-CL-01). */
+    private const CREDIT_NOTE_TYPES = '81 83 261 262 296 308 381 396 420 458 532';
+
+    /** ISO 4217, Stand der Prüfregeln EN 16931 (BR-CL-03, BR-CL-04). */
+    private const CURRENCIES = 'AED AFN ALL AMD ANG AOA ARS AUD AWG AZN BAM BBD BDT BGN BHD BIF BMD BND BOB BOV BRL BSD BTN BWP BYN BZD CAD CDF CHE CHF CHW CLF '
+        . 'CLP CNH CNY COP COU CRC CUP CVE CZK DJF DKK DOP DZD EGP ERN ETB EUR FJD FKP GBP GEL GHS GIP GMD GNF GTQ GYD HKD HNL HTG HUF IDR '
+        . 'ILS INR IQD IRR ISK JMD JOD JPY KES KGS KHR KMF KPW KRW KWD KYD KZT LAK LBP LKR LRD LSL LYD MAD MDL MGA MKD MMK MNT MOP MRU MUR '
+        . 'MVR MWK MXN MXV MYR MZN NAD NGN NIO NOK NPR NZD OMR PAB PEN PGK PHP PKR PLN PYG QAR RON RSD RUB RWF SAR SBD SCR SDG SEK SGD SHP '
+        . 'SLE SOS SRD SSP STD SVC SYP SZL THB TJS TMT TND TOP TRY TTD TWD TZS UAH UGX USD USN UYI UYU UYW UZS VES VED VND VUV WST XAF XAG '
+        . 'XAU XBA XBB XBC XBD XCD XDR XOF XPD XPF XPT XSU XTS XUA XXX YER ZAR ZMW ZWG';
 
     public function __construct(private readonly ?ValidatorInterface $schematronValidator = null) {}
 
@@ -110,6 +138,7 @@ final class BisValidator implements ValidatorInterface {
             $this->checkHeader($xpath, $root, $isCreditNote),
             $this->checkParties($xpath, $root),
             $this->checkTotals($xpath, $root, $lineElement),
+            $this->checkCodeLists($xpath, $root, $isCreditNote),
             $this->checkPeppolRules($xpath, $root),
             $this->checkAttachments($xpath, $root)
         );
@@ -253,7 +282,7 @@ final class BisValidator implements ValidatorInterface {
     }
 
     /**
-     * EN 16931: Summen und Positionen (BR-12 bis BR-16, BR-CO-10, BR-CO-15).
+     * EN 16931: Summen und Positionen (BR-12 bis BR-16) samt Rechenregeln.
      *
      * @return list<ValidationMessage>
      */
@@ -280,45 +309,267 @@ final class BisValidator implements ValidatorInterface {
             return $messages;
         }
 
-        $lineSum = 0.0;
-        foreach ($lines as $line) {
-            if (!$line instanceof DOMElement) {
+        return array_merge(
+            $messages,
+            $this->checkAmounts($xpath, $root, $lineElement),
+            $this->checkSums($xpath, $root, $lineElement),
+            $this->checkTaxBreakdown($xpath, $root, $lineElement)
+        );
+    }
+
+    /**
+     * Beträge und Sätze, die keine Dezimalzahl nach xs:decimal sind ("100,00"),
+     * und Beträge, die fehlen: Mit ihnen lässt sich keine Summe prüfen.
+     *
+     * @return list<ValidationMessage>
+     */
+    private function checkAmounts(DOMXPath $xpath, DOMElement $root, string $lineElement): array {
+        $messages = [];
+        foreach ([
+            'cac:LegalMonetaryTotal/cbc:*',
+            'cac:AllowanceCharge/cbc:Amount',
+            'cac:AllowanceCharge/cac:TaxCategory/cbc:Percent',
+            'cac:TaxTotal/cbc:TaxAmount',
+            'cac:TaxTotal/cac:TaxSubtotal/cbc:TaxableAmount',
+            'cac:TaxTotal/cac:TaxSubtotal/cbc:TaxAmount',
+            'cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:Percent',
+            "{$lineElement}/cbc:LineExtensionAmount",
+            "{$lineElement}/cac:Item/cac:ClassifiedTaxCategory/cbc:Percent",
+        ] as $expression) {
+            foreach ($this->elements($xpath, $expression, $root) as $element) {
+                if ($this->toDecimal($element->textContent) === null) {
+                    $messages[] = self::error('TK-PEPPOL-AMOUNT', "{$element->nodeName} ist keine Dezimalzahl mit Punkt.", $expression);
+                }
+            }
+        }
+
+        foreach ([
+            ['BR-24', $lineElement, 'cbc:LineExtensionAmount', 'Einer Position fehlt der Nettobetrag (BT-131).'],
+            ['BR-45', 'cac:TaxTotal/cac:TaxSubtotal', 'cbc:TaxableAmount', 'Einer Steueraufschlüsselung fehlt der Nettobetrag (BT-116).'],
+            ['BR-46', 'cac:TaxTotal/cac:TaxSubtotal', 'cbc:TaxAmount', 'Einer Steueraufschlüsselung fehlt der Steuerbetrag (BT-117).'],
+        ] as [$code, $parent, $child, $text]) {
+            if ($this->node($xpath, "{$parent}[not({$child})]", $root) !== null) {
+                $messages[] = self::error($code, $text, "{$parent}/{$child}");
+            }
+        }
+
+        return $messages;
+    }
+
+    /**
+     * Summen des Belegs (BR-CO-10 bis BR-CO-16). Wie im Schematron gilt nach dem
+     * Runden auf zwei Stellen der genaue Betrag, ohne Toleranz.
+     *
+     * @return list<ValidationMessage>
+     */
+    private function checkSums(DOMXPath $xpath, DOMElement $root, string $lineElement): array {
+        $total = fn (string $name): ?Decimal => $this->decimal($xpath, "cac:LegalMonetaryTotal/cbc:{$name}", $root);
+        $none = Decimal::zero();
+        $messages = [];
+        $check = static function (string $code, string $text, ?Decimal $stated, ?Decimal $expected, string $element) use (&$messages): void {
+            if ($stated !== null && $expected !== null && !$stated->equals(self::rounded($expected))) {
+                $messages[] = self::error($code, sprintf($text, $stated->getValue(), self::rounded($expected)->getValue()), $element);
+            }
+        };
+
+        $lines = $total('LineExtensionAmount');
+        $check(
+            'BR-CO-10',
+            'Die Summe der Positionsbeträge (BT-106) ist %s, die Positionen ergeben %s.',
+            $lines,
+            $this->sum($xpath, "{$lineElement}/cbc:LineExtensionAmount", $root),
+            'cac:LegalMonetaryTotal/cbc:LineExtensionAmount'
+        );
+
+        foreach ([
+            ['BR-CO-11', 'AllowanceTotalAmount', 'false', 'Die Summe der Nachlässe (BT-107) ist %s, die Nachlässe ergeben %s.'],
+            ['BR-CO-12', 'ChargeTotalAmount', 'true', 'Die Summe der Zuschläge (BT-108) ist %s, die Zuschläge ergeben %s.'],
+        ] as [$code, $name, $indicator, $text]) {
+            $path = self::allowanceCharges($indicator);
+            $stated = $total($name);
+            if ($stated === null && $this->node($xpath, "cac:LegalMonetaryTotal/cbc:{$name}", $root) === null) {
+                // Ohne Summe darf es auch keinen Nachlass oder Zuschlag geben.
+                $stated = $this->node($xpath, $path, $root) === null ? null : $none;
+            }
+            $check($code, $text, $stated, $this->sum($xpath, "{$path}/cbc:Amount", $root), "cac:LegalMonetaryTotal/cbc:{$name}");
+        }
+
+        $net = $total('TaxExclusiveAmount');
+        $check(
+            'BR-CO-13',
+            'Der Gesamtbetrag ohne Umsatzsteuer (BT-109) ist %s, aus Positionen, Nachlässen und Zuschlägen ergibt sich %s.',
+            $net,
+            $lines?->plus($total('ChargeTotalAmount') ?? $none)->minus($total('AllowanceTotalAmount') ?? $none),
+            'cac:LegalMonetaryTotal/cbc:TaxExclusiveAmount'
+        );
+
+        foreach ($this->elements($xpath, 'cac:TaxTotal[cac:TaxSubtotal]', $root) as $taxTotal) {
+            $check(
+                'BR-CO-14',
+                'Der Steuerbetrag (BT-110) ist %s, die Aufschlüsselung ergibt %s.',
+                $this->decimal($xpath, 'cbc:TaxAmount', $taxTotal),
+                $this->sum($xpath, 'cac:TaxSubtotal/cbc:TaxAmount', $taxTotal),
+                'cac:TaxTotal/cbc:TaxAmount'
+            );
+        }
+
+        // Ein zweites cac:TaxTotal trägt die Steuer in Buchwährung (BT-111) und zählt hier nicht.
+        $currency = $this->text($xpath, 'cbc:DocumentCurrencyCode', $root);
+        $gross = $total('TaxInclusiveAmount');
+        if ($currency !== null) {
+            $taxAmounts = array_filter(
+                $this->elements($xpath, 'cac:TaxTotal/cbc:TaxAmount', $root),
+                static fn (DOMElement $amount): bool => $amount->getAttribute('currencyID') === $currency
+            );
+            if (count($taxAmounts) !== 1) {
+                $messages[] = self::error(
+                    'BR-CO-15',
+                    sprintf('Es muss genau einen Steuerbetrag in der Belegwährung (BT-110) geben, gefunden: %d.', count($taxAmounts)),
+                    'cac:TaxTotal/cbc:TaxAmount'
+                );
+            } else {
+                $tax = $this->toDecimal(reset($taxAmounts)->textContent);
+                $check(
+                    'BR-CO-15',
+                    'Der Gesamtbetrag mit Umsatzsteuer (BT-112) ist %s, aus Nettobetrag und Steuerbetrag ergibt sich %s.',
+                    $gross,
+                    $tax !== null ? $net?->plus($tax) : null,
+                    'cac:LegalMonetaryTotal/cbc:TaxInclusiveAmount'
+                );
+            }
+        }
+
+        // Die Extension XRechnung rechnet Zahlungen für Dritte ein (BR-DEX-09), BR-CO-16 gilt dort nicht.
+        if (!str_contains((string) $this->text($xpath, 'cbc:CustomizationID', $root), self::XRECHNUNG_EXTENSION)) {
+            $check(
+                'BR-CO-16',
+                'Der Zahlbetrag (BT-115) ist %s, aus Gesamtbetrag, Anzahlung und Rundung ergibt sich %s.',
+                $total('PayableAmount'),
+                $gross?->minus($total('PrepaidAmount') ?? $none)->plus($total('PayableRoundingAmount') ?? $none),
+                'cac:LegalMonetaryTotal/cbc:PayableAmount'
+            );
+        }
+
+        return $messages;
+    }
+
+    /**
+     * Steueraufschlüsselung (BR-CO-17, je Kategorie die Regeln 01, 08 und 09).
+     * Bei Kategorien mit Satz lässt EN 16931 weniger als eine Währungseinheit
+     * Abweichung zu; ohne Satz gilt der genaue Betrag und keine Steuer.
+     *
+     * @return list<ValidationMessage>
+     */
+    private function checkTaxBreakdown(DOMXPath $xpath, DOMElement $root, string $lineElement): array {
+        $messages = [];
+        $one = Decimal::one();
+        $used = [];
+        foreach ([
+            'BR-CL-18' => "{$lineElement}/cac:Item/cac:ClassifiedTaxCategory/cbc:ID",
+            'BR-CL-17' => 'cac:AllowanceCharge/cac:TaxCategory/cbc:ID | cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:ID',
+        ] as $code => $expression) {
+            foreach ($this->elements($xpath, $expression, $root) as $element) {
+                $category = trim($element->textContent);
+                if (TaxCategory::tryFrom($category) === null) {
+                    $messages[] = self::error($code, "Die Steuerkategorie \"{$category}\" steht nicht in der Codeliste.", $expression);
+                }
+                $used[$category] = true;
+            }
+        }
+
+        $subtotals = [];
+        foreach ($this->elements($xpath, 'cac:TaxTotal/cac:TaxSubtotal', $root) as $subtotal) {
+            $category = (string) $this->text($xpath, 'cac:TaxCategory/cbc:ID', $subtotal);
+            $percent = $this->decimal($xpath, 'cac:TaxCategory/cbc:Percent', $subtotal);
+            $taxable = $this->decimal($xpath, 'cbc:TaxableAmount', $subtotal);
+            $tax = $this->decimal($xpath, 'cbc:TaxAmount', $subtotal);
+            $subtotals[$category] = ($subtotals[$category] ?? 0) + 1;
+
+            if ($taxable !== null && $tax !== null) {
+                $fits = $percent === null || $percent->withScale(0)->isZero()
+                    ? $tax->withScale(0)->isZero()
+                    : $tax->abs()->minus(self::rounded($taxable->abs()->times($percent)->times(Decimal::of('0.01'))))->abs()->lessThan($one);
+                if (!$fits) {
+                    $messages[] = self::error(
+                        'BR-CO-17',
+                        sprintf('Der Steuerbetrag %s passt nicht zu Nettobetrag %s und Satz %s (Kategorie %s).', $tax->getValue(), $taxable->getValue(), $percent?->getValue() ?? '-', $category),
+                        'cac:TaxTotal/cac:TaxSubtotal/cbc:TaxAmount'
+                    );
+                }
+            }
+
+            $rule = self::CATEGORY_RULES[$category] ?? null;
+            if ($rule === null) {
                 continue;
             }
+            $rated = in_array($category, self::RATED_CATEGORIES, true);
+            if (!$rated && $tax !== null && !$tax->isZero()) {
+                $messages[] = self::error("{$rule}-09", "Die Kategorie {$category} trägt keine Steuer, ausgewiesen ist {$tax->getValue()}.", 'cac:TaxTotal/cac:TaxSubtotal/cbc:TaxAmount');
+            }
 
-            $amount = $this->amount($xpath, 'cbc:LineExtensionAmount', $line);
-            if ($amount !== null) {
-                $lineSum += $amount;
+            $base = $this->taxableAmount($xpath, $root, $lineElement, $category, $rated ? $percent : null);
+            if ($taxable !== null && $base !== null && !($rated ? $taxable->minus($base)->abs()->lessThan($one) : $taxable->equals($base))) {
+                $messages[] = self::error(
+                    "{$rule}-08",
+                    sprintf('Der Nettobetrag der Kategorie %s ist %s, Positionen, Nachlässe und Zuschläge ergeben %s.', $category, $taxable->getValue(), $base->getValue()),
+                    'cac:TaxTotal/cac:TaxSubtotal/cbc:TaxableAmount'
+                );
             }
         }
 
-        $lineExtensionAmount = $this->amount($xpath, 'cac:LegalMonetaryTotal/cbc:LineExtensionAmount', $root);
-        if ($lineExtensionAmount !== null && abs(round($lineSum, 2) - $lineExtensionAmount) > self::AMOUNT_TOLERANCE) {
-            $messages[] = new ValidationMessage(
-                ValidationSeverity::ERROR,
-                'BR-CO-10',
-                sprintf('Die Summe der Positionsbeträge (%.2f) weicht von BT-106 (%.2f) ab.', $lineSum, $lineExtensionAmount),
-                'cac:LegalMonetaryTotal/cbc:LineExtensionAmount'
-            );
+        foreach (array_intersect_key(self::CATEGORY_RULES, $used) as $category => $rule) {
+            $count = $subtotals[$category] ?? 0;
+            if ($count === 0 || ($count > 1 && !in_array($category, self::RATED_CATEGORIES, true))) {
+                $messages[] = self::error("{$rule}-01", "Die Steueraufschlüsselung muss die Kategorie {$category} einmal enthalten, gefunden: {$count}.", 'cac:TaxTotal/cac:TaxSubtotal');
+            }
         }
 
-        $taxExclusive = $this->amount($xpath, 'cac:LegalMonetaryTotal/cbc:TaxExclusiveAmount', $root);
-        $taxInclusive = $this->amount($xpath, 'cac:LegalMonetaryTotal/cbc:TaxInclusiveAmount', $root);
-        $taxAmount = $this->amount($xpath, 'cac:TaxTotal/cbc:TaxAmount', $root);
+        return $messages;
+    }
 
-        if ($taxExclusive !== null && $taxInclusive !== null && $taxAmount !== null
-            && abs(round($taxExclusive + $taxAmount, 2) - $taxInclusive) > self::AMOUNT_TOLERANCE) {
-            $messages[] = new ValidationMessage(
-                ValidationSeverity::ERROR,
-                'BR-CO-15',
-                sprintf(
-                    'Der Gesamtbetrag mit Umsatzsteuer (%.2f) entspricht nicht der Summe aus Nettobetrag (%.2f) und Steuerbetrag (%.2f).',
-                    $taxInclusive,
-                    $taxExclusive,
-                    $taxAmount
-                ),
-                'cac:LegalMonetaryTotal/cbc:TaxInclusiveAmount'
-            );
+    /** Nettobetrag einer Kategorie aus Positionen, Zuschlägen und Nachlässen; mit Satz nur dieser. */
+    private function taxableAmount(DOMXPath $xpath, DOMElement $root, string $lineElement, string $category, ?Decimal $percent): ?Decimal {
+        $condition = "normalize-space(cbc:ID)='{$category}'" . ($percent !== null ? " and number(translate(cbc:Percent,'+',''))={$percent->getValue()}" : '');
+        $lines = $this->sum($xpath, "{$lineElement}[cac:Item/cac:ClassifiedTaxCategory[{$condition}]]/cbc:LineExtensionAmount", $root);
+        $charges = $this->sum($xpath, self::allowanceCharges('true') . "[cac:TaxCategory[{$condition}]]/cbc:Amount", $root);
+        $allowances = $this->sum($xpath, self::allowanceCharges('false') . "[cac:TaxCategory[{$condition}]]/cbc:Amount", $root);
+
+        return $charges === null || $allowances === null ? null : $lines?->plus($charges)->minus($allowances);
+    }
+
+    /** Nachlässe ('false') oder Zuschläge ('true') auf Belegebene; xs:boolean kennt auch 0 und 1. */
+    private static function allowanceCharges(string $indicator): string {
+        $digit = $indicator === 'true' ? '1' : '0';
+
+        return "cac:AllowanceCharge[normalize-space(cbc:ChargeIndicator)='{$indicator}' or normalize-space(cbc:ChargeIndicator)='{$digit}']";
+    }
+
+    /**
+     * Codelisten für Rechnungsart (BR-CL-01) und Währung (BR-CL-03, BR-CL-04).
+     *
+     * @return list<ValidationMessage>
+     */
+    private function checkCodeLists(DOMXPath $xpath, DOMElement $root, bool $isCreditNote): array {
+        $messages = [];
+        [$element, $types] = $isCreditNote ? ['cbc:CreditNoteTypeCode', self::CREDIT_NOTE_TYPES] : ['cbc:InvoiceTypeCode', self::INVOICE_TYPES];
+        $type = $this->text($xpath, $element, $root);
+        if ($type !== null && !in_array($type, explode(' ', $types), true)) {
+            $messages[] = self::error('BR-CL-01', "Der Rechnungstyp-Code \"{$type}\" (BT-3) steht nicht in der Codeliste.", $element);
+        }
+
+        $currencies = explode(' ', self::CURRENCIES);
+        $currency = $this->text($xpath, 'cbc:DocumentCurrencyCode', $root);
+        if ($currency !== null && !in_array($currency, $currencies, true)) {
+            $messages[] = self::error('BR-CL-04', "Der Währungscode \"{$currency}\" (BT-5) steht nicht in ISO 4217.", 'cbc:DocumentCurrencyCode');
+        }
+
+        $attributes = $xpath->query('.//@currencyID', $root);
+        $unknown = [];
+        foreach ($attributes === false ? [] : $attributes as $attribute) {
+            $unknown[] = trim((string) $attribute->nodeValue);
+        }
+        foreach (array_diff(array_unique($unknown), $currencies) as $code) {
+            $messages[] = self::error('BR-CL-03', "Der Währungscode \"{$code}\" eines Betrags steht nicht in ISO 4217.", '@currencyID');
         }
 
         return $messages;
@@ -483,9 +734,47 @@ final class BisValidator implements ValidatorInterface {
         return $value === '' ? null : $value;
     }
 
-    private function amount(DOMXPath $xpath, string $expression, DOMNode $context): ?float {
-        $value = $this->text($xpath, $expression, $context);
+    /** @return list<DOMElement> */
+    private function elements(DOMXPath $xpath, string $expression, DOMNode $context): array {
+        $nodes = $xpath->query($expression, $context);
 
-        return $value === null || !is_numeric($value) ? null : (float) $value;
+        return array_values(array_filter(
+            $nodes === false ? [] : iterator_to_array($nodes, false),
+            static fn (mixed $node): bool => $node instanceof DOMElement
+        ));
+    }
+
+    private function decimal(DOMXPath $xpath, string $expression, DOMNode $context): ?Decimal {
+        return $this->toDecimal($this->node($xpath, $expression, $context)->textContent ?? '');
+    }
+
+    /** Dezimalzahl nach xs:decimal; "100,00" ist keine und darf auch nicht gedeutet werden. */
+    private function toDecimal(string $text): ?Decimal {
+        $text = trim($text);
+
+        return preg_match('/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/D', $text) === 1 ? Decimal::ofNullable($text) : null;
+    }
+
+    /** Summe der gefundenen Beträge; null, wenn einer davon nicht lesbar ist. */
+    private function sum(DOMXPath $xpath, string $expression, DOMNode $context): ?Decimal {
+        $sum = Decimal::zero();
+        foreach ($this->elements($xpath, $expression, $context) as $element) {
+            $amount = $this->toDecimal($element->textContent);
+            if ($amount === null) {
+                return null;
+            }
+            $sum = $sum->plus($amount);
+        }
+
+        return $sum;
+    }
+
+    /** Zwei Nachkommastellen, eine Hälfte immer nach oben (round() in XPath). */
+    private static function rounded(Decimal $amount): Decimal {
+        return $amount->withScale(2, $amount->isNegative() ? RoundingMode::HalfDown : RoundingMode::HalfUp);
+    }
+
+    private static function error(string $code, string $text, string $location): ValidationMessage {
+        return new ValidationMessage(ValidationSeverity::ERROR, $code, $text, $location);
     }
 }

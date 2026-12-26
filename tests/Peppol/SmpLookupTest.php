@@ -224,4 +224,80 @@ class SmpLookupTest extends BaseTestCase {
 
         return $content;
     }
+
+    /** @return array<string, array{list<string>, ?string}> */
+    public static function naptrTargets(): array {
+        return [
+            'https' => [['https://smp.example.org/'], 'https://smp.example.org'],
+            'http mit Port und Pfad' => [['http://smp.example.org:8080/peppol/'], 'http://smp.example.org:8080/peppol'],
+            'öffentliche IP-Adresse' => [['https://9.9.9.9'], 'https://9.9.9.9'],
+            'unzulässiges Ziel wird übergangen' => [['http://169.254.169.254/latest', 'https://smp.example.org'], 'https://smp.example.org'],
+            'Metadatendienst' => [['http://169.254.169.254:8080/latest'], null],
+            'privates Netz' => [['https://10.1.2.3'], null],
+            'Provider-Netz' => [['https://100.64.0.1'], null],
+            'IPv6 lokal' => [['https://[::1]/'], null],
+            'IPv4 in IPv6' => [['https://[::ffff:127.0.0.1]/'], null],
+            'verkürzte IP-Adresse' => [['http://127.1/'], null],
+            'IP-Adresse als Zahl' => [['http://2130706433/'], null],
+            'IP-Adresse hexadezimal' => [['http://0x7f.0x1/'], null],
+            'localhost' => [['http://localhost/'], null],
+            'interner Name' => [['http://smp.internal/'], null],
+            'Name ohne Domäne' => [['http://intranet/'], null],
+            'anderes Schema' => [['gopher://smp.example.org:6379/_x'], null],
+            'Datei' => [['file:///etc/hostname'], null],
+            'kein Schema' => [['smp.example.org'], null],
+            'Zugangsdaten vor interner Adresse' => [['https://smp.example.org@127.0.0.1/'], null],
+        ];
+    }
+
+    /**
+     * Der SML-Eintrag ist fremder Inhalt: Er darf den Server nicht auf interne
+     * Adressen lenken und auch nicht als "nicht registriert" erscheinen.
+     *
+     * @param list<string> $urls
+     */
+    #[DataProvider('naptrTargets')]
+    public function test_naptr_targets_must_be_public_web_addresses(array $urls, ?string $expected): void {
+        $participant = new ParticipantId(self::PARTICIPANT);
+        $lookup = new SmpLookup(new FakeSmpHttpClient, new FakeNaptrResolver([SmpLookup::dnsName($participant) => $urls]));
+
+        if ($expected === null) {
+            $this->expectException(RuntimeException::class);
+            $this->expectExceptionMessage('keine öffentliche http(s)-Adresse');
+        }
+        $this->assertSame($expected, $lookup->resolveSmpBaseUrl($participant));
+    }
+
+    public function test_an_answer_for_another_participant_is_refused(): void {
+        $requested = new ParticipantId('9930:DE999999999');
+        $type = DocumentTypeId::peppolBisBillingInvoice();
+        $lookup = new SmpLookup(new FakeSmpHttpClient([
+            SmpLookup::serviceGroupUrl($requested, self::SMP_BASE_URL) => new SmpResponse(200, $this->fixture('smp_service_group.xml')),
+            SmpLookup::serviceMetadataUrl($requested, $type, self::SMP_BASE_URL) => new SmpResponse(200, $this->fixture('smp_signed_service_metadata.xml')),
+        ]));
+
+        foreach ([
+            static fn () => $lookup->fetchServiceGroup($requested, self::SMP_BASE_URL),
+            static fn () => $lookup->resolveEndpoint($requested, $type, self::SMP_BASE_URL),
+        ] as $request) {
+            try {
+                $request();
+                $this->fail('Die Antwort für einen anderen Teilnehmer wurde angenommen.');
+            } catch (RuntimeException $e) {
+                $this->assertStringContainsString('anderen Teilnehmer', $e->getMessage());
+            }
+        }
+    }
+
+    public function test_an_answer_for_another_document_type_is_refused(): void {
+        $participant = new ParticipantId(self::PARTICIPANT);
+        $requested = DocumentTypeId::peppolBisBillingCreditNote();
+        $lookup = new SmpLookup(new FakeSmpHttpClient([
+            SmpLookup::serviceMetadataUrl($participant, $requested, self::SMP_BASE_URL) => new SmpResponse(200, $this->fixture('smp_signed_service_metadata.xml')),
+        ]));
+
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('anderen Dokumenttyp');
+        $lookup->fetchServiceMetadata($participant, $requested, self::SMP_BASE_URL);
+    }
 }

@@ -16,7 +16,7 @@ use CommonToolkit\Enums\{CountryCode, CurrencyCode};
 use CommonToolkit\ValueObjects\Money;
 use DateTimeImmutable;
 use ERechnungToolkit\Builders\ERechnungDocumentBuilder;
-use ERechnungToolkit\Entities\{AllowanceCharge, Document, Party, PostalAddress};
+use ERechnungToolkit\Entities\{AllowanceCharge, Document, InvoiceLine, Party, PostalAddress};
 use ERechnungToolkit\Enums\{ERechnungProfile, InvoiceType, PaymentMeansCode, TaxCategory, UnitCode};
 use InvalidArgumentException;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -417,6 +417,148 @@ class ERechnungDocumentBuilderTest extends BaseTestCase {
         $this->assertSame('0204', $document->getBuyer()->getEndpointScheme());
         // Bestehende Aufrufer mit falscher Prüfziffer bleiben lauffähig; der Validator warnt.
         $this->assertSame('04011000-12345-67', ERechnungDocumentBuilder::xrechnung('XR-2', '04011000-12345-67')->withSeller('A', 'DE1')->withBuyer('B')->build()->getBuyerReference());
+    }
+
+    /** @return array<string, array{TaxCategory}> */
+    public static function untaxedCategories(): array {
+        return [
+            'Nullsatz' => [TaxCategory::ZERO_RATED],
+            'Steuerbefreit' => [TaxCategory::EXEMPT],
+            'Steuerschuldumkehr' => [TaxCategory::REVERSE_CHARGE],
+            'Innergemeinschaftlich' => [TaxCategory::INTRA_COMMUNITY],
+            'Ausfuhr' => [TaxCategory::EXPORT],
+            'Nicht steuerbar' => [TaxCategory::OUT_OF_SCOPE],
+        ];
+    }
+
+    #[DataProvider('untaxedCategories')]
+    public function test_a_line_of_an_untaxed_category_carries_no_tax_without_a_rate(TaxCategory $category): void {
+        $document = $this->minimalBuilder()->addLine('Bauleistung', 1, 100.00, taxCategory: $category)->build();
+        $line = InvoiceLine::create('2', 'Bauleistung', 1, Money::of('100.00', CurrencyCode::Euro), taxCategory: $category);
+
+        $this->assertSame(0.0, $document->getLines()[0]->getTaxPercent());
+        $this->assertSame('100.00', $document->getGrossAmount()->getAmount());
+        $this->assertSame(0.0, $line->getTaxPercent());
+    }
+
+    public function test_the_usual_rate_of_the_category_applies_without_a_rate(): void {
+        $document = $this->minimalBuilder()
+            ->addLine('Ware', 1, 100.00)
+            ->addLine('Ware auf den Kanaren', 1, 100.00, taxCategory: TaxCategory::IGIC)
+            ->build();
+
+        $this->assertSame([19.0, 7.0], array_map(static fn (InvoiceLine $line): float => $line->getTaxPercent(), $document->getLines()));
+    }
+
+    public function test_a_rate_the_category_does_not_allow_is_refused(): void {
+        foreach ([TaxCategory::ZERO_RATED, TaxCategory::EXEMPT, TaxCategory::REVERSE_CHARGE, TaxCategory::INTRA_COMMUNITY, TaxCategory::EXPORT] as $category) {
+            try {
+                $this->minimalBuilder()->addLine('Bauleistung', 1, 100.00, 19.0, null, $category);
+                $this->fail("{$category->value} darf keinen Satz von 19 % annehmen");
+            } catch (InvalidArgumentException $e) {
+                $this->assertStringContainsString("Steuerkategorie {$category->value} verlangt den Satz 0", $e->getMessage());
+            }
+        }
+    }
+
+    /** @param TaxCategory $category Kategorie der einzigen Position */
+    #[DataProvider('untaxedCategories')]
+    public function test_allowances_and_charges_follow_the_category_of_the_lines(TaxCategory $category): void {
+        $document = $this->minimalBuilder()
+            ->addDiscount(10.00)
+            ->addPercentageDiscount(5.0)
+            ->addShipping(4.00)
+            ->addPacking(1.00)
+            ->addLine('Reparatur', 1, 100.00, 0.0, null, $category)
+            ->build();
+
+        $subtotals = $document->getTaxTotal()?->getSubtotals() ?? [];
+        $this->assertCount(1, $subtotals);
+        $this->assertSame($category, $subtotals[0]->getCategory());
+        $this->assertSame('90.00', $subtotals[0]->getTaxableAmount()->getAmount());
+        $this->assertSame('90.00', $document->getGrossAmount()->getAmount());
+    }
+
+    public function test_allowances_follow_the_only_rate_of_the_lines(): void {
+        $document = $this->minimalBuilder()->addLine('Buch', 1, 100.00, 7.0)->addDiscount(10.00)->build();
+
+        $this->assertSame(7.0, $document->getAllowanceCharges()[0]->getTaxPercent());
+        $this->assertCount(1, $document->getTaxTotal()?->getSubtotals() ?? []);
+    }
+
+    public function test_the_standard_rate_applies_to_allowances_of_mixed_lines(): void {
+        $builder = $this->minimalBuilder()->addLine('Buch', 1, 100.00, 7.0)->addLine('Ware', 1, 100.00)->addLine('Bauleistung', 1, 50.00, taxCategory: TaxCategory::REVERSE_CHARGE);
+
+        $document = $builder->addShipping(5.00)->addDiscount(3.00, taxPercent: 7.0)->addDiscount(2.00, taxCategory: TaxCategory::REVERSE_CHARGE)->build();
+
+        $this->assertSame(
+            [['S', 19.0], ['S', 7.0], ['AE', 0.0]],
+            array_map(static fn (AllowanceCharge $ac): array => [$ac->getTaxCategoryCode(), $ac->getTaxPercent()], $document->getAllowanceCharges())
+        );
+        $this->assertCount(3, $document->getTaxTotal()?->getSubtotals() ?? []);
+    }
+
+    public function test_an_ambiguous_category_of_an_allowance_is_refused(): void {
+        $builder = $this->minimalBuilder()
+            ->addLine('Buch', 1, 100.00, 7.0)
+            ->addLine('Bauleistung', 1, 100.00, taxCategory: TaxCategory::REVERSE_CHARGE)
+            ->addDiscount(10.00, 'Treuerabatt');
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('Nachlass "Treuerabatt"');
+        $builder->build();
+    }
+
+    public function test_an_allowance_at_zero_percent_needs_lines_of_an_untaxed_category(): void {
+        $builder = $this->minimalBuilder()->addLine('Ware', 1, 100.00)->addShipping(5.00, 0.0);
+
+        $this->expectException(InvalidArgumentException::class);
+        $builder->build();
+    }
+
+    public function test_percentage_discount_covers_lines_added_later(): void {
+        $document = $this->minimalBuilder()
+            ->addLine('Ware A', 1, 100.00)
+            ->addPercentageDiscount(10.0)
+            ->addLine('Ware B', 1, 100.00)
+            ->build();
+
+        $discount = $document->getAllowanceCharges()[0];
+        $this->assertSame('200.00', $discount->getBaseAmount()?->getAmount());
+        $this->assertSame('20.00', $discount->getAmount()->getAmount());
+        $this->assertSame('180.00', $document->getNetAmount()->getAmount());
+    }
+
+    public function test_prepaid_amount_reduces_the_payable_amount_only(): void {
+        $document = $this->minimalBuilder()
+            ->withPrepaidAmount('50.00')
+            ->withTaxExemptionReason('Steuerfrei')
+            ->addLine('Ware', 1, 100.00)
+            ->build();
+
+        $this->assertSame('119.00', $document->getGrossAmount()->getAmount());
+        $this->assertSame('69.00', $document->getPayableAmount()->getAmount());
+        $this->assertSame('50.00', $document->getMonetaryTotal()?->getPrepaidAmount()->getAmount());
+    }
+
+    /** @return array<string, array{bool}> */
+    public static function syntaxes(): array {
+        return ['UBL' => [false], 'CII' => [true]];
+    }
+
+    #[DataProvider('syntaxes')]
+    public function test_direct_debit_names_mandate_creditor_and_debited_account(bool $cii): void {
+        $document = $this->minimalBuilder()
+            ->withSellerBankAccount('DE89370400440532013000')
+            ->withSepaDirectDebit('MANDAT-1', 'DE98ZZZ09999999999', 'DE02120300000000202051')
+            ->addLine('Wartung', 1, 100.00)
+            ->build();
+        $xml = $cii ? $document->toCiiXml() : $document->toUblXml();
+
+        foreach (['MANDAT-1', 'DE98ZZZ09999999999', 'DE02120300000000202051'] as $expected) {
+            $this->assertStringContainsString(">{$expected}<", $xml);
+        }
+        $this->assertStringNotContainsString('DE89370400440532013000', $xml, 'Bei Lastschrift gibt es kein Überweisungskonto.');
     }
 
     private function minimalBuilder(): ERechnungDocumentBuilder {

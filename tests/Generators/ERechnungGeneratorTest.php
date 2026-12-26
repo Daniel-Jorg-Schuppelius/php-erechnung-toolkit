@@ -12,13 +12,15 @@ declare(strict_types=1);
 
 namespace Tests\Generators;
 
+use CommonToolkit\Enums\CurrencyCode;
+use CommonToolkit\ValueObjects\Money;
 use DateTimeImmutable;
 use DOMDocument;
 use DOMNode;
 use DOMXPath;
 use ERechnungToolkit\Builders\ERechnungDocumentBuilder;
-use ERechnungToolkit\Entities\{Document, Party, PostalAddress};
-use ERechnungToolkit\Enums\{ERechnungProfile, InvoiceType, TaxCategory};
+use ERechnungToolkit\Entities\{AllowanceCharge, Document, InvoiceLine, Party, PostalAddress};
+use ERechnungToolkit\Enums\{AllowanceChargeReasonCode, ERechnungProfile, InvoiceType, TaxCategory, UnitCode};
 use ERechnungToolkit\Generators\ERechnungGenerator;
 use ERechnungToolkit\Parsers\ERechnungParser;
 use ERechnungToolkit\Validators\UblSchemaValidator;
@@ -567,6 +569,109 @@ class ERechnungGeneratorTest extends BaseTestCase {
             ->build();
 
         $this->assertStringNotContainsString('ShipToTradeParty', $this->generator->generateCii($document));
+    }
+
+    /** Zoll und Versicherung kennt UNTDID 7161 nicht; ein erfundener Code verletzte BR-CL-20. */
+    public function test_a_reason_without_an_official_code_is_written_as_text(): void {
+        $document = $this->testDocument;
+        foreach ([AllowanceChargeReasonCode::CUSTOMS, AllowanceChargeReasonCode::TESTING] as $reason) {
+            $document->addAllowanceCharge(new AllowanceCharge(true, Money::of('5.00', CurrencyCode::Euro), $reason, null, null, null, TaxCategory::STANDARD, 19.0));
+        }
+
+        foreach ([['cbc:AllowanceChargeReasonCode', 'cbc:AllowanceChargeReason', $this->generator->generateUbl($document)], ['ram:ReasonCode', 'ram:Reason', $this->generator->generateCii($document)]] as [$code, $text, $xml]) {
+            $this->assertSame(1, preg_match_all("/<{$code}[ >]/", $xml));
+            $this->assertMatchesRegularExpression("/<{$code}[^>]*>TAC</", $xml);
+            $this->assertMatchesRegularExpression("/<{$text}[^>]*>Zollgebühren</", $xml);
+            $this->assertMatchesRegularExpression("/<{$text}[^>]*>Prüfung</", $xml);
+        }
+    }
+
+    /** Beleg mit allem, was MINIMUM, BASIC WL und BASIC nach ihren Factur-X-Schemata nicht oder nur teils kennen. */
+    private function richZugferdInvoice(ERechnungProfile $profile): Document {
+        $line = new InvoiceLine(
+            id: '1',
+            quantity: 2.0,
+            unitCode: UnitCode::PIECE,
+            netAmount: Money::of('200.00', CurrencyCode::Euro),
+            itemName: 'Werkbank',
+            unitPrice: Money::of('100.00', CurrencyCode::Euro),
+            taxCategory: TaxCategory::STANDARD,
+            taxPercent: 19.0,
+            itemDescription: 'Werkbank aus Buche',
+            sellersItemId: 'WB-1',
+            buyersItemId: 'K-9',
+            standardItemId: '4006381333931',
+            standardItemScheme: '0160',
+            note: 'Lieferung frei Haus',
+        );
+
+        return ERechnungDocumentBuilder::zugferd('ZF-2026-020', $profile)
+            ->withIssueDate(new DateTimeImmutable('2026-12-01'))
+            ->withDueDate(new DateTimeImmutable('2026-12-31'))
+            ->withDeliveryDate(new DateTimeImmutable('2026-11-28'))
+            ->withSeller('Muster GmbH', 'DE123456789', '201/123/45678')
+            ->withSellerLegalRegistration('HRB 12345')
+            ->withSellerIdentifier('4000001543212', '0088')
+            ->withSellerAddress('Musterstraße 1', '12345', 'Berlin')
+            ->withSellerContact('Max Mustermann', '+49 30 12345678', 'max@muster.example')
+            ->withSellerEndpoint('rechnung@muster.example', 'EM')
+            ->withSellerBankAccount('DE89370400440532013000', 'COBADEFFXXX', null, 'Muster GmbH')
+            ->withBuyer('Kunde AG', 'DE987654321')
+            ->withBuyerLegalRegistration('HRB 98765')
+            ->withBuyerAddress('Kundenweg 2', '54321', 'München')
+            ->withBuyerReference('K-4711')
+            ->withOrderReference('PO-4711')
+            ->withContractReference('V-1')
+            ->withSepaCreditTransfer()
+            ->withPaymentTermsNet30()
+            ->withRemittanceInformation('ZF-2026-020')
+            ->withInvoicingPeriod(new DateTimeImmutable('2026-11-01'), new DateTimeImmutable('2026-11-30'))
+            ->withDeliveryAddress('Havenweg 5', '3011 AA', 'Rotterdam', 'NL')
+            ->addNote('Vielen Dank für Ihren Auftrag.')
+            ->addInvoiceLine($line)
+            ->addShipping(10.00)
+            ->build();
+    }
+
+    public function test_minimum_profile_carries_only_the_reduced_header(): void {
+        $cii = $this->xpathFor($this->generator->generateCii($this->richZugferdInvoice(ERechnungProfile::MINIMUM)));
+
+        $children = [
+            '//rsm:ExchangedDocument' => ['ram:ID', 'ram:TypeCode', 'ram:IssueDateTime'],
+            '//rsm:SupplyChainTradeTransaction' => ['ram:ApplicableHeaderTradeAgreement', 'ram:ApplicableHeaderTradeDelivery', 'ram:ApplicableHeaderTradeSettlement'],
+            '//ram:ApplicableHeaderTradeAgreement' => ['ram:BuyerReference', 'ram:SellerTradeParty', 'ram:BuyerTradeParty', 'ram:BuyerOrderReferencedDocument'],
+            '//ram:SellerTradeParty' => ['ram:Name', 'ram:SpecifiedLegalOrganization', 'ram:PostalTradeAddress', 'ram:SpecifiedTaxRegistration', 'ram:SpecifiedTaxRegistration'],
+            '//ram:SellerTradeParty/ram:PostalTradeAddress' => ['ram:CountryID'],
+            '//ram:BuyerTradeParty' => ['ram:Name', 'ram:SpecifiedLegalOrganization'],
+            '//ram:ApplicableHeaderTradeDelivery' => [],
+            '//ram:ApplicableHeaderTradeSettlement' => ['ram:InvoiceCurrencyCode', 'ram:SpecifiedTradeSettlementHeaderMonetarySummation'],
+            '//ram:SpecifiedTradeSettlementHeaderMonetarySummation' => ['ram:TaxBasisTotalAmount', 'ram:TaxTotalAmount', 'ram:GrandTotalAmount', 'ram:DuePayableAmount'],
+        ];
+        foreach ($children as $path => $expected) {
+            $this->assertSame($expected, $this->childNames($cii, $path), $path);
+        }
+        $this->assertSame('249.90', $cii->evaluate('string(//ram:GrandTotalAmount)'));
+    }
+
+    public function test_basic_wl_profile_carries_no_lines(): void {
+        $cii = $this->xpathFor($this->generator->generateCii($this->richZugferdInvoice(ERechnungProfile::BASIC_WL)));
+
+        $this->assertSame(['ram:ApplicableHeaderTradeAgreement', 'ram:ApplicableHeaderTradeDelivery', 'ram:ApplicableHeaderTradeSettlement'], $this->childNames($cii, '//rsm:SupplyChainTradeTransaction'));
+        $this->assertSame('200.00', $cii->evaluate('string(//ram:SpecifiedTradeSettlementHeaderMonetarySummation/ram:LineTotalAmount)'));
+        $this->assertSame(1.0, $cii->evaluate('count(//ram:ApplicableHeaderTradeSettlement/ram:ApplicableTradeTax)'));
+    }
+
+    public function test_profiles_below_en16931_leave_out_contacts_bank_names_and_article_numbers(): void {
+        foreach ([ERechnungProfile::BASIC_WL, ERechnungProfile::BASIC, ERechnungProfile::EN16931] as $profile) {
+            $xml = $this->generator->generateCii($this->richZugferdInvoice($profile));
+
+            foreach (['DefinedTradeContact', 'AccountName', 'PayeeSpecifiedCreditorFinancialInstitution'] as $element) {
+                $this->assertSame($profile === ERechnungProfile::EN16931, str_contains($xml, "<ram:{$element}>"), "{$profile->name}: {$element}");
+            }
+            if ($profile === ERechnungProfile::BASIC) {
+                $this->assertSame(['ram:GlobalID', 'ram:Name'], $this->childNames($this->xpathFor($xml), '//ram:SpecifiedTradeProduct'));
+            }
+        }
     }
 
     public function test_not_subject_to_vat_carries_rates_only_in_the_breakdown(): void {

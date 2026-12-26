@@ -12,6 +12,7 @@ declare(strict_types=1);
 
 namespace Tests\Parsers;
 
+use CommonToolkit\Helper\FileSystem\File;
 use DateTimeImmutable;
 use ERechnungToolkit\Builders\ERechnungDocumentBuilder;
 use ERechnungToolkit\Entities\Document;
@@ -211,6 +212,19 @@ class ForeignInvoiceReadingTest extends BaseTestCase {
         }
     }
 
+    /** Ohne Text ginge der Grund eines Rabatts mit einem unbekannten Code still verloren. */
+    #[DataProvider('syntaxes')]
+    public function test_reason_given_only_as_an_unknown_code_is_reported(string $syntax): void {
+        [$tag, $codeTag] = $syntax === 'cii' ? ['ram:Reason', 'ram:ReasonCode'] : ['cbc:AllowanceChargeReason', 'cbc:AllowanceChargeReasonCode'];
+
+        [$document, $notices] = $this->read($syntax, "~<{$tag}([^>]*)>Treuerabatt</{$tag}>~", "<{$codeTag}\$1>ABK</{$codeTag}>");
+        $this->assertNull($document->getAllowanceCharges()[0]->getReason());
+        $this->assertCount(1, $notices);
+
+        [, $notices] = $this->read($syntax, "~<{$tag}([^>]*)>Treuerabatt</{$tag}>~", "<{$codeTag}\$1>95</{$codeTag}>");
+        $this->assertSame([], $notices);
+    }
+
     #[DataProvider('syntaxes')]
     public function test_unknown_payment_means_code_is_reported(string $syntax): void {
         [$document, $notices] = $this->read($syntax, '>58<', '>76<');
@@ -244,5 +258,67 @@ class ForeignInvoiceReadingTest extends BaseTestCase {
         $parser = new ERechnungParser;
 
         return [$parser->parse($xml), $parser->getNotices()];
+    }
+
+    /** Die ausgewiesene Steuersumme gilt; eine abweichende Aufschlüsselung wird gemeldet (BR-CO-14). */
+    #[DataProvider('syntaxes')]
+    public function test_the_stated_tax_total_is_read(string $syntax): void {
+        [$document, $notices] = $this->read(
+            $syntax,
+            $syntax === 'cii' ? '~(<ram:TaxTotalAmount[^>]*>)13\.30<~' : '~(<cac:TaxTotal>\s*<cbc:TaxAmount[^>]*>)13\.30<~',
+            '${1}133.00<'
+        );
+
+        $this->assertSame('133.00', $document->getTaxAmount()->getAmount());
+        $this->assertSame('13.30', $document->getTaxTotal()?->getSubtotals()[0]->getTaxAmount()->getAmount());
+        $this->assertCount(1, $notices);
+        $this->assertStringContainsString('weicht von der Steueraufschlüsselung ab', $notices[0]);
+    }
+
+    /** Das Profil MINIMUM kennt keine Aufschlüsselung, nur die Steuersumme. */
+    #[DataProvider('syntaxes')]
+    public function test_a_tax_total_without_breakdown_is_read(string $syntax): void {
+        [$document, $notices] = $this->read(
+            $syntax,
+            $syntax === 'cii' ? '~</ram:SpecifiedTradeSettlementPaymentMeans>\K\s*<ram:ApplicableTradeTax>.*?</ram:ApplicableTradeTax>~s' : '~<cac:TaxSubtotal.*?</cac:TaxSubtotal>~s'
+        );
+
+        $this->assertSame('13.30', $document->getTaxAmount()->getAmount());
+        $this->assertSame([], $document->getTaxTotal()?->getSubtotals());
+        $this->assertSame([], $notices);
+    }
+
+    /** Die Steuer in Buchwährung (BT-111) darf vor der Rechnungssteuer stehen. */
+    #[DataProvider('syntaxes')]
+    public function test_the_tax_total_follows_the_currency_of_the_invoice(string $syntax): void {
+        [$document, $notices] = $syntax === 'cii'
+            ? $this->read($syntax, '<ram:TaxTotalAmount ', '<ram:TaxTotalAmount currencyID="CHF">12.50</ram:TaxTotalAmount><ram:TaxTotalAmount ')
+            : $this->read($syntax, '<cac:TaxTotal>', '<cac:TaxTotal><cbc:TaxAmount currencyID="CHF">12.50</cbc:TaxAmount></cac:TaxTotal><cac:TaxTotal>');
+
+        $this->assertSame('13.30', $document->getTaxAmount()->getAmount());
+        $this->assertCount(1, $document->getTaxTotal()?->getSubtotals() ?? []);
+        $this->assertCount(1, $notices);
+        $this->assertStringContainsString('BT-111', $notices[0]);
+    }
+
+    /** ZUGFeRD 1.0 führt Unterlagen und Zeiträume; gelesen werden sie nicht, verschwiegen auch nicht. */
+    public function test_unread_references_of_zugferd1_are_reported(): void {
+        $xml = File::read(dirname(__DIR__) . '/resources/zugferd_1p0_comfort_einfach.xml');
+        $parser = new ERechnungParser;
+        $parser->parse($xml);
+        $this->assertSame([], $parser->getNotices());
+
+        $parser = new ERechnungParser;
+        $parser->parse(str_replace(
+            ['</ram:ApplicableSupplyChainTradeAgreement>', '<ram:SpecifiedTradePaymentTerms>'],
+            [
+                '<ram:AdditionalReferencedDocument><ram:ID>A-1</ram:ID></ram:AdditionalReferencedDocument></ram:ApplicableSupplyChainTradeAgreement>',
+                '<ram:BillingSpecifiedPeriod/><ram:SpecifiedTradePaymentTerms>',
+            ],
+            $xml
+        ));
+        $this->assertCount(2, $parser->getNotices());
+        $this->assertStringContainsString('ram:AdditionalReferencedDocument', $parser->getNotices()[0]);
+        $this->assertStringContainsString('ram:BillingSpecifiedPeriod', $parser->getNotices()[1]);
     }
 }

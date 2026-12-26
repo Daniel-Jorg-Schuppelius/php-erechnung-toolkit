@@ -387,16 +387,14 @@ final class ERechnungGenerator {
             $root->appendChild($lineElem);
         }
 
-        $xml = $dom->saveXML();
-        if ($xml === false) {
-            self::logErrorAndThrow(RuntimeException::class, 'XML-Dokument konnte nicht serialisiert werden.');
-        }
-
-        return $xml;
+        return $this->serialize($dom);
     }
 
     /**
      * Generates UN/CEFACT CII XML for ZUGFeRD/Factur-X.
+     *
+     * Was das Profil nicht kennt, entfällt mit einer Warnung im Protokoll: MINIMUM
+     * trägt nur Nummer, Datum, Parteien und Gesamtbeträge, BASIC WL keine Positionen.
      */
     public function generateCii(Document $document): string {
         $this->logDebug('Generating CII XML', ['id' => $document->getId(), 'type' => $document->getInvoiceType()->name]);
@@ -436,6 +434,17 @@ final class ERechnungGenerator {
         $issueDateTime->appendChild($dateTimeString);
         $exchangedDoc->appendChild($issueDateTime);
 
+        $profile = $document->getProfile();
+        if (!$profile->supportsLines() && $document->getLines() !== []) {
+            $this->logWarning('Profil ohne Positionen: Rechnungspositionen entfallen', ['profile' => $profile->name]);
+        }
+        if ($profile->successor() === ERechnungProfile::MINIMUM) {
+            $root->appendChild($exchangedDoc);
+            $root->appendChild($this->createCiiMinimumTransaction($dom, $document));
+
+            return $this->serialize($dom);
+        }
+
         foreach ($document->getNotes() as $note) {
             $includedNote = $dom->createElementNS(self::RAM_NS, 'ram:IncludedNote');
             $this->addCiiElement($dom, $includedNote, 'ram:Content', $note);
@@ -447,8 +456,8 @@ final class ERechnungGenerator {
         $transaction = $dom->createElementNS(self::CII_NS, 'rsm:SupplyChainTradeTransaction');
 
         // Invoice Lines
-        foreach ($document->getLines() as $line) {
-            $lineItem = $this->createCiiLineItem($dom, $line, $document->getCurrency()->value, $document->getProfile());
+        foreach ($profile->supportsLines() ? $document->getLines() : [] as $line) {
+            $lineItem = $this->createCiiLineItem($dom, $line, $document->getCurrency()->value, $profile);
             $transaction->appendChild($lineItem);
         }
 
@@ -461,12 +470,12 @@ final class ERechnungGenerator {
 
         // Seller
         $sellerParty = $dom->createElementNS(self::RAM_NS, 'ram:SellerTradeParty');
-        $this->addCiiParty($dom, $sellerParty, $document->getSeller());
+        $this->addCiiParty($dom, $sellerParty, $document->getSeller(), $profile);
         $agreement->appendChild($sellerParty);
 
         // Buyer
         $buyerParty = $dom->createElementNS(self::RAM_NS, 'ram:BuyerTradeParty');
-        $this->addCiiParty($dom, $buyerParty, $document->getBuyer());
+        $this->addCiiParty($dom, $buyerParty, $document->getBuyer(), $profile);
         $agreement->appendChild($buyerParty);
 
         if ($document->getOrderReference() !== null) {
@@ -571,12 +580,12 @@ final class ERechnungGenerator {
             if ($instruction->getIban() !== null) {
                 $payeeAccount = $dom->createElementNS(self::RAM_NS, 'ram:PayeePartyCreditorFinancialAccount');
                 $this->addCiiElement($dom, $payeeAccount, 'ram:IBANID', $this->normalizeIban($instruction->getIban()));
-                if ($instruction->getAccountName() !== null) {
+                if ($instruction->getAccountName() !== null && $profile->supportsFullModel()) {
                     $this->addCiiElement($dom, $payeeAccount, 'ram:AccountName', $instruction->getAccountName());
                 }
                 $paymentMeans->appendChild($payeeAccount);
             }
-            if ($instruction->getIban() !== null && $instruction->getBic() !== null) {
+            if ($instruction->getIban() !== null && $instruction->getBic() !== null && $profile->supportsFullModel()) {
                 $payeeInst = $dom->createElementNS(self::RAM_NS, 'ram:PayeeSpecifiedCreditorFinancialInstitution');
                 $this->addCiiElement($dom, $payeeInst, 'ram:BICID', $instruction->getBic());
                 $paymentMeans->appendChild($payeeInst);
@@ -739,6 +748,68 @@ final class ERechnungGenerator {
         $transaction->appendChild($settlement);
         $root->appendChild($transaction);
 
+        return $this->serialize($dom);
+    }
+
+    /**
+     * Rechnungskopf im Profil MINIMUM: Käuferreferenz (BT-10), Name und
+     * Registernummer der Parteien, Land und Steuerkennungen des Verkäufers,
+     * Bestellnummer (BT-13), Währung und Gesamtbeträge.
+     */
+    private function createCiiMinimumTransaction(DOMDocument $dom, Document $document): DOMElement {
+        $transaction = $dom->createElementNS(self::CII_NS, 'rsm:SupplyChainTradeTransaction');
+
+        $agreement = $dom->createElementNS(self::RAM_NS, 'ram:ApplicableHeaderTradeAgreement');
+        if ($document->getBuyerReference() !== null) {
+            $this->addCiiElement($dom, $agreement, 'ram:BuyerReference', $document->getBuyerReference());
+        }
+
+        $seller = $document->getSeller();
+        $sellerParty = $dom->createElementNS(self::RAM_NS, 'ram:SellerTradeParty');
+        $this->addCiiElement($dom, $sellerParty, 'ram:Name', $seller->getName());
+        $this->addCiiLegalOrganization($dom, $sellerParty, $seller);
+        $country = $seller->getPostalAddress()?->getCountryCode();
+        if ($country !== null) {
+            $address = $dom->createElementNS(self::RAM_NS, 'ram:PostalTradeAddress');
+            $this->addCiiElement($dom, $address, 'ram:CountryID', $country);
+            $sellerParty->appendChild($address);
+        }
+        $this->addCiiTaxRegistrations($dom, $sellerParty, $seller);
+        $agreement->appendChild($sellerParty);
+
+        $buyerParty = $dom->createElementNS(self::RAM_NS, 'ram:BuyerTradeParty');
+        $this->addCiiElement($dom, $buyerParty, 'ram:Name', $document->getBuyer()->getName());
+        $this->addCiiLegalOrganization($dom, $buyerParty, $document->getBuyer());
+        $agreement->appendChild($buyerParty);
+
+        if ($document->getOrderReference() !== null) {
+            $order = $dom->createElementNS(self::RAM_NS, 'ram:BuyerOrderReferencedDocument');
+            $this->addCiiElement($dom, $order, 'ram:IssuerAssignedID', $document->getOrderReference());
+            $agreement->appendChild($order);
+        }
+        $transaction->appendChild($agreement);
+        $transaction->appendChild($dom->createElementNS(self::RAM_NS, 'ram:ApplicableHeaderTradeDelivery'));
+
+        $settlement = $dom->createElementNS(self::RAM_NS, 'ram:ApplicableHeaderTradeSettlement');
+        $this->addCiiElement($dom, $settlement, 'ram:InvoiceCurrencyCode', $document->getCurrency()->value);
+        $total = $document->getMonetaryTotal();
+        if ($total !== null) {
+            $summation = $dom->createElementNS(self::RAM_NS, 'ram:SpecifiedTradeSettlementHeaderMonetarySummation');
+            $this->addCiiElement($dom, $summation, 'ram:TaxBasisTotalAmount', $this->formatAmount($total->getTaxExclusiveAmount()));
+            $this->addCiiElement($dom, $summation, 'ram:TaxTotalAmount', $this->formatAmount($document->getTaxAmount()))
+                ->setAttribute('currencyID', $document->getCurrency()->value);
+            $this->addCiiElement($dom, $summation, 'ram:GrandTotalAmount', $this->formatAmount($total->getTaxInclusiveAmount()));
+            $this->addCiiElement($dom, $summation, 'ram:DuePayableAmount', $this->formatAmount($total->getPayableAmount()));
+            $settlement->appendChild($summation);
+        }
+        $transaction->appendChild($settlement);
+
+        return $transaction;
+    }
+
+    // === Helper Methods ===
+
+    private function serialize(DOMDocument $dom): string {
         $xml = $dom->saveXML();
         if ($xml === false) {
             self::logErrorAndThrow(RuntimeException::class, 'XML-Dokument konnte nicht serialisiert werden.');
@@ -746,8 +817,6 @@ final class ERechnungGenerator {
 
         return $xml;
     }
-
-    // === Helper Methods ===
 
     private function addUblElement(DOMDocument $dom, DOMElement $parent, string $name, string $value): DOMElement {
         return $this->ubl()->element($dom, $parent, $name, $value);
@@ -779,7 +848,7 @@ final class ERechnungGenerator {
 
     /**
      * Zahlungsanweisungen (BG-16): die am Beleg, sonst eine aus Zahlungsart und
-     * Bankverbindung des Zahlungsempfängers oder des Verkäufers.
+     * Bankverbindung des Zahlungsempfängers oder des Verkäufers, bei Lastschrift ohne diese.
      *
      * @return list<PaymentInstruction>
      */
@@ -798,6 +867,10 @@ final class ERechnungGenerator {
         $payee = $document->getPayee();
         $account = $payee !== null && $payee->hasBankingInfo() ? $payee : $document->getSeller();
         $code = $document->getPaymentMeansCode();
+        if ($code?->isDirectDebit() === true) {
+            // Eingezogen wird vom Konto des Käufers (BT-91); ein Überweisungskonto (BG-17) wäre falsch (BR-DE-25-b).
+            return [new PaymentInstruction($code->value)];
+        }
         if ($code === null && !$account->hasBankingInfo()) {
             return [];
         }
@@ -854,7 +927,7 @@ final class ERechnungGenerator {
      * SpecifiedLegalOrganization, DefinedTradeContact, PostalTradeAddress,
      * URIUniversalCommunication, SpecifiedTaxRegistration.
      */
-    private function addCiiParty(DOMDocument $dom, DOMElement $parent, Party $party): void {
+    private function addCiiParty(DOMDocument $dom, DOMElement $parent, Party $party, ERechnungProfile $profile): void {
         if ($party->getLegalEntityId() !== null) {
             $id = $this->addCiiElement($dom, $parent, 'ram:ID', $party->getLegalEntityId());
             if ($party->getLegalEntityScheme() !== null) {
@@ -864,17 +937,9 @@ final class ERechnungGenerator {
 
         $this->addCiiElement($dom, $parent, 'ram:Name', $party->getName());
 
-        // Rechtliche Registrierung (BT-30/BT-47)
-        if ($party->getLegalRegistrationId() !== null) {
-            $legalOrganization = $dom->createElementNS(self::RAM_NS, 'ram:SpecifiedLegalOrganization');
-            $legalId = $this->addCiiElement($dom, $legalOrganization, 'ram:ID', $party->getLegalRegistrationId());
-            if ($party->getLegalRegistrationScheme() !== null) {
-                $legalId->setAttribute('schemeID', $party->getLegalRegistrationScheme());
-            }
-            $parent->appendChild($legalOrganization);
-        }
+        $this->addCiiLegalOrganization($dom, $parent, $party);
 
-        if ($party->hasContactInfo()) {
+        if ($party->hasContactInfo() && $profile->supportsFullModel()) {
             $contact = $dom->createElementNS(self::RAM_NS, 'ram:DefinedTradeContact');
             if ($party->getContactName() !== null) {
                 $this->addCiiElement($dom, $contact, 'ram:PersonName', $party->getContactName());
@@ -903,6 +968,25 @@ final class ERechnungGenerator {
             $parent->appendChild($uriComm);
         }
 
+        $this->addCiiTaxRegistrations($dom, $parent, $party);
+    }
+
+    /** Rechtliche Registrierung (BT-30, BT-47). */
+    private function addCiiLegalOrganization(DOMDocument $dom, DOMElement $parent, Party $party): void {
+        if ($party->getLegalRegistrationId() === null) {
+            return;
+        }
+
+        $legalOrganization = $dom->createElementNS(self::RAM_NS, 'ram:SpecifiedLegalOrganization');
+        $legalId = $this->addCiiElement($dom, $legalOrganization, 'ram:ID', $party->getLegalRegistrationId());
+        if ($party->getLegalRegistrationScheme() !== null) {
+            $legalId->setAttribute('schemeID', $party->getLegalRegistrationScheme());
+        }
+        $parent->appendChild($legalOrganization);
+    }
+
+    /** USt-IdNr. (BT-31, BT-48) und Steuernummer (BT-32). */
+    private function addCiiTaxRegistrations(DOMDocument $dom, DOMElement $parent, Party $party): void {
         if ($party->hasVatId()) {
             $taxReg = $dom->createElementNS(self::RAM_NS, 'ram:SpecifiedTaxRegistration');
             $taxId = $this->addCiiElement($dom, $taxReg, 'ram:ID', $party->getVatId() ?? '');
@@ -1155,14 +1239,14 @@ final class ERechnungGenerator {
                 $globalId->setAttribute('schemeID', $line->getStandardItemScheme());
             }
         }
-        if ($line->getSellersItemId() !== null) {
+        if ($line->getSellersItemId() !== null && $profile->supportsFullModel()) {
             $this->addCiiElement($dom, $product, 'ram:SellerAssignedID', $line->getSellersItemId());
         }
-        if ($line->getBuyersItemId() !== null) {
+        if ($line->getBuyersItemId() !== null && $profile->supportsFullModel()) {
             $this->addCiiElement($dom, $product, 'ram:BuyerAssignedID', $line->getBuyersItemId());
         }
         $this->addCiiElement($dom, $product, 'ram:Name', $line->getItemName());
-        if ($line->getItemDescription() !== null) {
+        if ($line->getItemDescription() !== null && $profile->supportsFullModel()) {
             $this->addCiiElement($dom, $product, 'ram:Description', $line->getItemDescription());
         }
         $lineItem->appendChild($product);
@@ -1252,8 +1336,9 @@ final class ERechnungGenerator {
             $this->addCiiElement($dom, $acElem, 'ram:BasisAmount', $this->formatAmount($ac->getBaseAmount()));
         }
         $this->addCiiElement($dom, $acElem, 'ram:ActualAmount', $this->formatAmount($ac->getAmount()));
-        if ($ac->getReasonCode() !== null) {
-            $this->addCiiElement($dom, $acElem, 'ram:ReasonCode', $ac->getReasonCode()->value);
+        $reasonCode = $ac->getReasonCode()?->code();
+        if ($reasonCode !== null) {
+            $this->addCiiElement($dom, $acElem, 'ram:ReasonCode', $reasonCode);
         }
         if ($ac->getReason() !== null) {
             $this->addCiiElement($dom, $acElem, 'ram:Reason', $ac->getReason());

@@ -15,6 +15,8 @@ namespace ERechnungToolkit\Entities;
 use CommonToolkit\Enums\CurrencyCode;
 use CommonToolkit\ValueObjects\Money;
 use ERechnungToolkit\Enums\TaxCategory;
+use ERechnungToolkit\Helper\LineAmountCalculator;
+use InvalidArgumentException;
 
 /**
  * Tax Subtotal for VAT breakdown (EN 16931).
@@ -22,18 +24,29 @@ use ERechnungToolkit\Enums\TaxCategory;
  * Represents a single VAT category and rate combination in the tax breakdown.
  * Amounts are {@see Money} value objects — the VAT breakdown is the place where
  * float rounding used to break BR-CO-14/BR-S-09 (sum of subtotals vs. total).
+ * Die fertigen Aufschlüsselungen (standard(), reduced(), ...) runden die
+ * Bemessungsgrundlage auf die Währung und rechnen die Steuer daraus.
  */
 final class TaxSubtotal {
+    private Money $taxableAmount;
+
+    private Money $taxAmount;
+
     private string $categoryCode;
 
+    /**
+     * @throws InvalidArgumentException wenn ein Betrag feiner ist als die Währung (BR-DEC-19, BR-DEC-20)
+     */
     public function __construct(
-        private Money $taxableAmount,
-        private Money $taxAmount,
+        Money $taxableAmount,
+        Money $taxAmount,
         TaxCategory|string $category,
         private float $percent,
         private ?string $exemptionReason = null,
         private ?string $exemptionReasonCode = null
     ) {
+        $this->taxableAmount = LineAmountCalculator::total($taxableAmount, 'Bemessungsgrundlage (BT-116)');
+        $this->taxAmount = LineAmountCalculator::total($taxAmount, 'Steuerbetrag (BT-117)');
         $this->categoryCode = TaxCategory::codeOf($category) ?? TaxCategory::STANDARD->value;
     }
 
@@ -82,6 +95,8 @@ final class TaxSubtotal {
      * Creates a standard rate subtotal.
      */
     public static function standard(Money $taxableAmount, float $rate = 19.0): self {
+        $taxableAmount = LineAmountCalculator::amount($taxableAmount);
+
         return new self(
             $taxableAmount,
             $taxableAmount->percentage($rate),
@@ -94,6 +109,8 @@ final class TaxSubtotal {
      * Creates a reduced rate subtotal (7% in Germany).
      */
     public static function reduced(Money $taxableAmount, float $rate = 7.0): self {
+        $taxableAmount = LineAmountCalculator::amount($taxableAmount);
+
         return new self(
             $taxableAmount,
             $taxableAmount->percentage($rate),
@@ -106,6 +123,8 @@ final class TaxSubtotal {
      * Creates a reverse charge subtotal.
      */
     public static function reverseCharge(Money $taxableAmount, string $reason = 'Reverse Charge'): self {
+        $taxableAmount = LineAmountCalculator::amount($taxableAmount);
+
         return new self(
             $taxableAmount,
             Money::zero($taxableAmount->getCurrency()),
@@ -120,6 +139,8 @@ final class TaxSubtotal {
      * Creates an exempt subtotal.
      */
     public static function exempt(Money $taxableAmount, string $reason, ?string $reasonCode = null): self {
+        $taxableAmount = LineAmountCalculator::amount($taxableAmount);
+
         return new self(
             $taxableAmount,
             Money::zero($taxableAmount->getCurrency()),

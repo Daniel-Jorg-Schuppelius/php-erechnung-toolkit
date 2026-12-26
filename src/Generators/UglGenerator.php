@@ -17,6 +17,7 @@ use ERechnungToolkit\Entities\{AllowanceCharge, Order, OrderLine};
 use ERechnungToolkit\Enums\AllowanceChargeReasonCode;
 use ERechnungToolkit\Helper\DecimalText;
 use ERRORToolkit\Traits\ErrorLog;
+use InvalidArgumentException;
 
 /**
  * Generator for UGL 5.0 order documents (GC-Gruppe / SHK trade interface).
@@ -73,9 +74,16 @@ final class UglGenerator {
     /**
      * Generates a UGL 5.0 order (KOP + POA* + END).
      *
+     * UGL kennt weder Vorzeichen noch einen Rabatt auf die ganze Bestellung. Ein
+     * anderer Betrag als in der Bestellung ginge unbemerkt an den Großhändler,
+     * deshalb wird abgelehnt, was sich nicht abbilden lässt.
+     *
      * @param  string  $anfrageart  KOP record type code (default `BE` = order)
      * @param  string|null  $buyerCustomerNo  craftsman's customer no. at the wholesaler (KOP 4-13)
      * @param  string|null  $supplierNo  wholesaler's supplier no. at the craftsman (KOP 14-23)
+     *
+     * @throws InvalidArgumentException bei einem Nachlass auf die Bestellung, einem
+     *                                  negativen Wert oder einem Wert, der nicht ins Feld passt
      */
     public function generateOrder(
         Order $order,
@@ -105,6 +113,8 @@ final class UglGenerator {
         foreach ($order->getAllowanceCharges() as $charge) {
             if ($charge->isCharge()) {
                 $records[] = $this->poz($charge);
+            } elseif (!$charge->getAmount()->isZero()) {
+                throw new InvalidArgumentException('UGL kennt keinen Nachlass auf die ganze Bestellung; er gehört in die Positionspreise.');
             }
         }
 
@@ -298,12 +308,18 @@ final class UglGenerator {
      */
     private function putNum(string $record, int $from, int $to, Money|float $value, int $decimals): string {
         $length = $to - $from + 1;
-        $scaled = $value instanceof Money
-            ? abs($value->withScale($decimals)->getMinorAmount())
-            : (int) round(abs($value) * (10 ** $decimals));
-        $digits = (string) $scaled;
-        if (strlen($digits) > $length) {
-            $digits = substr($digits, -$length); // Überlauf: niederwertige Stellen behalten
+        $amount = ($value instanceof Money ? $value->getDecimal() : DecimalText::decimal($value))->withScale($decimals);
+        $digits = str_replace('.', '', $amount->getValue());
+        if ($amount->isNegative() || strlen($digits) > $length) {
+            throw new InvalidArgumentException(sprintf(
+                '%s passt nicht in das UGL-Feld %s %d-%d (%d Stellen, davon %d Nachkommastellen, ohne Vorzeichen).',
+                $amount->getValue(),
+                substr($record, 0, 3),
+                $from,
+                $to,
+                $length,
+                $decimals
+            ));
         }
         $digits = str_pad($digits, $length, '0', STR_PAD_LEFT);
 

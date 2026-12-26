@@ -35,9 +35,9 @@ composer require dschuppelius/php-erechnung-toolkit
 ## Requirements
 
 - PHP >= 8.2
-- ext-dom
-- ext-libxml
-- dschuppelius/php-common-toolkit ^1.0
+- ext-ctype, ext-dom, ext-iconv, ext-libxml, ext-mbstring, ext-simplexml
+- dschuppelius/php-common-toolkit ^2.29, dschuppelius/php-error-toolkit ^2.10
+- optional: daniel-jorg-schuppelius/php-pdf-toolkit for ZUGFeRD/Order-X PDF
 
 ## Quick Start
 
@@ -133,6 +133,8 @@ $builder
 has those of the currency. The price fields of UGL and DATANORM hold two
 decimals only, finer prices are written with the price unit (per 10, 100 or
 1000). `DatanormGenerator::getLosses()` names the articles where none is exact.
+`UglGenerator` refuses what its fields cannot hold (negative values, too many
+digits, an allowance on the whole order) with an `InvalidArgumentException`.
 
 ## Quantities, Units and Unknown Codes
 
@@ -241,7 +243,8 @@ $invoice = ERechnungDocumentBuilder::xrechnung('XR-2026-0818', $leitwegId)
   use document type 130. Factur-X MINIMUM, BASIC WL and BASIC have no
   referenced documents, MINIMUM no invoicing period and BASIC WL no line period
   (`ERechnungProfile::supportsReferencedDocuments()`, `supportsInvoicingPeriod()`,
-  `supportsLinePeriod()`); the CII output leaves them out there.
+  `supportsLinePeriod()`); the CII output leaves them out there. MINIMUM and
+  BASIC WL have no lines either (`supportsLines()`).
 - `ERechnungParser` reads all of it back. Attachments over the limits are kept
   without content and reported in `getNotices()`, as is invalid Base64. The
   limits are 15 MiB per file and 100 files (`DEFAULT_MAX_ATTACHMENT_BYTES`,
@@ -544,9 +547,85 @@ Upgrading from 0.26:
 - `GaebTakeoffCalculator::document()` returns the `results` of the whole document
   with every item, no longer those up to the item.
 
+## Tax Rates, Prepaid Amounts and Sum Rules (since 0.28.0)
+
+```php
+use ERechnungToolkit\Enums\TaxCategory;
+
+$invoice = $builder
+    ->addLine('Beratung', 10, 150.00, taxCategory: TaxCategory::EXEMPT) // rate 0 follows from the category
+    ->withTaxExemptionReason('Kein Ausweis von Umsatzsteuer, § 19 UStG')
+    ->addDiscount(50.00, 'Treuerabatt')  // category and rate of the lines: E, 0 %
+    ->addShipping(9.90)
+    ->withPrepaidAmount(200.00)          // BT-113, reduces the amount due only
+    ->withSepaDirectDebit('MANDAT-1', 'DE98ZZZ09999999999', 'DE89370400440532013000') // BT-89, BT-90, BT-91
+    ->build();
+```
+
+- **Tax rate:** without a rate `addLine()` and `InvoiceLine::create()` take the
+  usual one of the category (`TaxCategory::rateFor()`); a rate other than 0 for
+  Z, E, AE, K or G is refused.
+- **Allowances and charges:** `addDiscount()`, `addPercentageDiscount()`,
+  `addShipping()` and `addPacking()` follow category and rate of the lines, or
+  take both as arguments. Lines with several rates give the standard rate if it
+  occurs, otherwise `build()` asks for the category. A percentage covers all
+  lines, also those added afterwards.
+- **Prepaid and rounding amount:** `Document::setPrepaidAmount()` and
+  `setPayableRoundingAmount()` survive `recalculateTotals()`; amounts of a
+  `MonetaryTotal` that was read or set are taken over.
+- **Totals set by hand** with more decimals than the currency has are refused
+  (`100.004` euro); trailing zeros are dropped. They used to be written as given,
+  against BR-DEC-*.
+- **Direct debit:** the creditor's account is no longer written as a transfer
+  account. `DocumentRulesValidator` names what an XRechnung lacks (BR-DE-25-a/b,
+  BR-DE-30, BR-DE-31).
+- **Checks before writing:** `DocumentRulesValidator` warns when a rate does not
+  fit its category (BR-S-05 to BR-G-07) and when a profile drops the lines
+  (`TK-LINE-PROFILE`). `Document::validate()` reports the same, asks for the
+  seller identification of BR-CO-26 and always for BT-10 in an XRechnung
+  (BR-DE-15) - an order reference does not replace it.
+- **Factur-X MINIMUM, BASIC WL and BASIC** carry only the elements of their
+  schema: MINIMUM the reduced header with the totals, BASIC WL no lines, all three
+  no contact, account name, BIC or article number.
+- **Reason codes:** `AllowanceChargeReasonCode` follows UNTDID 7161 (testing
+  `TAC`, pick-up `ADT`, advertising `AA`, environmental protection `AEV`).
+  Insurance and customs have no code there; `code()` is `null` and only the text
+  is written.
+- **Tax total of foreign invoices:** `ERechnungParser` reads the stated tax total
+  (BT-110) in both syntaxes, also without a breakdown (MINIMUM), and notes a
+  breakdown that adds up differently. The tax in accounting currency (BT-111) is no
+  longer taken for it, wherever it stands; a notice names it.
+- **ZUGFeRD 1.0:** references and periods, which are not read, are named in
+  `getNotices()`.
+- **DATANORM:** the currency `DM` gives prices in `CurrencyCode::GermanMark`
+  instead of euro. A missing currency and umlauts that do not fit the given encoding
+  are warnings of the catalogue. The default encoding stays CP850.
+- **Peppol:** see [SML / SMP lookup](#sml--smp-lookup) and
+  [BIS core rules](#bis-core-rules).
+
+Upgrading from 0.27:
+
+- `addLine(..., 19.0, taxCategory: TaxCategory::EXEMPT)` throws; leave out the rate
+  or pass `0.0`. IGIC, IPSI and split payment without a rate now take 7, 10 and
+  22 % instead of 19 %.
+- Discounts, shipping and packing on an invoice without standard-rated lines used
+  to add 19 % VAT; the totals of such invoices change.
+- `new MonetaryTotal()`, `TaxTotal` and `TaxSubtotal` throw an
+  `InvalidArgumentException` for amounts finer than the currency.
+- The values of `AllowanceChargeReasonCode` for testing, pick-up, advertising,
+  environmental protection and customs changed; compare stored codes.
+- `BisValidator` finds more: a sum that is off by one cent is an error now, as it is
+  for every receiver.
+- `SmpLookup` throws a `RuntimeException` for an answer about another participant or
+  document type and for an SML entry without a public address, `Sbdh::parse()` an
+  `InvalidArgumentException` for an envelope without a readable `CreationDateAndTime`.
+- `UglGenerator` throws where it used to write another amount, see above.
+- `DatanormCatalog::getCurrency()` can be `DEM`; prices need converting (1 EUR =
+  1.95583 DM).
+
 ## ZUGFeRD/Factur-X PDF Generation
 
-Generate PDF/A-3 invoices with embedded XML for automated processing. Requires `dschuppelius/php-pdf-toolkit`:
+Generate PDF/A-3 invoices with embedded XML for automated processing. Requires `daniel-jorg-schuppelius/php-pdf-toolkit`:
 
 ```bash
 composer require daniel-jorg-schuppelius/php-pdf-toolkit
@@ -605,8 +684,8 @@ $errors = (new UblSchemaValidator)->validate($document->toUblXml()); // [] = val
 
 `CiiSchemaValidator` does the same for UN/CEFACT CII (`rsm:CrossIndustryInvoice`,
 XRechnung-CII and ZUGFeRD/Factur-X) against the bundled CII D16B schema. D16B is
-the superset of the Factur-X profile schemas, so a narrow profile (MINIMUM,
-BASIC WL) can still carry elements it does not allow.
+the superset of the Factur-X profile schemas, so it does not notice elements a
+narrow profile (MINIMUM, BASIC WL) does not allow. `generateCii()` leaves them out.
 
 ```php
 use ERechnungToolkit\Validators\CiiSchemaValidator;
@@ -749,6 +828,10 @@ if ($group->supports($documentTypeId)) {
 HTTP and DNS stay outside the toolkit: `SmpHttpClientInterface` (PSR-18 adapter
 included) and `DnsNaptrResolverInterface` (`SystemNaptrResolver` uses
 `dns_get_record`) are injected, so lookups are testable without network access.
+An SML entry counts only with an http(s) address and a public host, and an SMP
+answer only for the participant and document type asked for; everything else throws.
+Whether a host name resolves to an internal address has to be checked by the HTTP
+client when it connects.
 Not implemented: verifying the XML signature of SMP responses and `Redirect`
 entries — both belong to the access point provider.
 
@@ -763,10 +846,12 @@ $result = (new BisValidator)->validateEnvelope($envelope); // envelope + payload
 
 `BisValidator` is a **documented subset**, not a conformance statement: it covers
 the EN 16931 mandatory fields (BR-01..BR-16, BR-62/BR-63), the sum rules
-BR-CO-10/BR-CO-15 and the Peppol rules PEPPOL-EN16931-R001/-R003/-R004/-R010/
--R020/-R053, the MIME code list of attachments PEPPOL-EN16931-CL001 and the
-German filename rule DE-R-022 — the rules that are decidable without Schematron. For the full rule
-set inject a Schematron validator (`new BisValidator($kositValidator)`); its
+BR-CO-10..BR-CO-17, the VAT breakdown per category (BR-S-01/-08, BR-Z-01/-08/-09 …),
+the code lists for type, currency and VAT category (BR-CL-01/-03/-04/-17/-18),
+the Peppol rules PEPPOL-EN16931-R001/-R003/-R004/-R010/-R020/-R053, the MIME code list of attachments PEPPOL-EN16931-CL001 and the
+German filename rule DE-R-022 — the rules that are decidable without Schematron.
+Rounding and tolerance are those of the official rules; an amount that is no decimal
+number (`100,00`) is an error (`TK-PEPPOL-AMOUNT`). For the full rule set inject a Schematron validator (`new BisValidator($kositValidator)`); its
 messages are merged into the same `ValidationResult`.
 
 ### Sending and receiving
@@ -796,4 +881,4 @@ Daniel Jörg Schuppelius - [schuppelius.org](https://schuppelius.org)
 
 ## Versions
 
-Releases are tagged in Git; `git tag --sort=-v:refname` lists them (latest: v0.19.0). There is no separate changelog file — the tags and the commit history are the record.
+Releases are tagged in Git; `git tag --sort=-v:refname` lists them. There is no separate changelog file — the tags and the commit history are the record.

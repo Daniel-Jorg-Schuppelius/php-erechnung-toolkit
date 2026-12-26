@@ -230,7 +230,8 @@ class UnknownCodesTest extends BaseTestCase {
     #[DataProvider('syntaxes')]
     public function test_currency_spelling_and_missing_currency(string $syntax): void {
         $parser = new ERechnungParser;
-        $this->assertSame(CurrencyCode::USDollar, $parser->parse($this->xml($syntax, '~(CurrencyCode[^>]*>)EUR~', '${1}usd'))->getCurrency());
+        $dollar = str_replace('currencyID="EUR"', 'currencyID="USD"', $this->xml($syntax, '~(CurrencyCode[^>]*>)EUR~', '${1}usd'));
+        $this->assertSame(CurrencyCode::USDollar, $parser->parse($dollar)->getCurrency());
         $this->assertSame([], $parser->getNotices());
 
         $missing = (string) preg_replace('~<(cbc:Document|ram:Invoice)CurrencyCode[^>]*>EUR</[^>]*>~', '', $this->xml($syntax));

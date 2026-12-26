@@ -105,6 +105,12 @@ class XRechnungConformanceTest extends BaseTestCase {
             'Gemischte Kategorien CII' => ['cii', 'mixed'],
             'Feine Preise und Preisbasismenge UBL' => ['ubl', 'fine-prices'],
             'Feine Preise und Preisbasismenge CII' => ['cii', 'fine-prices'],
+            'Lastschrift UBL' => ['ubl', 'direct-debit'],
+            'Lastschrift CII' => ['cii', 'direct-debit'],
+            'Schlussrechnung mit Vorauszahlung UBL' => ['ubl', 'prepaid'],
+            'Schlussrechnung mit Vorauszahlung CII' => ['cii', 'prepaid'],
+            'Kleinunternehmer mit Nachlass und Versand UBL' => ['ubl', 'exempt-allowances'],
+            'Kleinunternehmer mit Nachlass und Versand CII' => ['cii', 'exempt-allowances'],
         ];
     }
 
@@ -128,6 +134,9 @@ class XRechnungConformanceTest extends BaseTestCase {
             'reverse-charge' => $this->reverseChargeXRechnung(),
             'mixed' => $this->mixedCategoriesXRechnung(),
             'fine-prices' => $this->finePricesXRechnung(),
+            'direct-debit' => $this->directDebitXRechnung(),
+            'prepaid' => $this->prepaidXRechnung(),
+            'exempt-allowances' => $this->exemptXRechnungWithAllowances(),
             default => $this->fullXRechnung(),
         };
         $xml = $this->generate($document, cii: $syntax === 'cii');

@@ -20,6 +20,7 @@ use DOMElement;
 use ERechnungToolkit\Exceptions\MalformedXmlException;
 use ERechnungToolkit\Helper\XmlLoader;
 use ERRORToolkit\Traits\ErrorLog;
+use Exception;
 use InvalidArgumentException;
 use RuntimeException;
 
@@ -203,10 +204,9 @@ final class Sbdh {
             throw new InvalidArgumentException('SBDH ohne DOCUMENTID- oder PROCESSID-Scope.');
         }
 
-        $creation = self::text($identification, 'CreationDateAndTime');
-        $creationDate = $creation !== null ? DateTimeImmutable::createFromFormat(DateTimeInterface::ATOM, $creation) : false;
-        if ($creationDate === false) {
-            $creationDate = $creation !== null ? new DateTimeImmutable($creation) : new DateTimeImmutable('now', new DateTimeZone('UTC'));
+        $creationDate = self::dateTime(self::text($identification, 'CreationDateAndTime') ?? '');
+        if ($creationDate === null) {
+            throw new InvalidArgumentException('SBDH ohne lesbares CreationDateAndTime (xs:dateTime).');
         }
 
         return new self(
@@ -225,6 +225,22 @@ final class Sbdh {
             $scopes[self::SCOPE_COUNTRY_C1]['value'] ?? null,
             $scopes[self::SCOPE_PROCESS_ID]['scheme'] ?? self::PROCESS_SCHEME
         );
+    }
+
+    /** Zeitpunkt nach xs:dateTime; null auch bei einem Tag, den es nicht gibt. */
+    private static function dateTime(string $text): ?DateTimeImmutable {
+        if (preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?$/D', $text) !== 1) {
+            return null;
+        }
+
+        try {
+            $moment = new DateTimeImmutable($text);
+        } catch (Exception) {
+            return null;
+        }
+
+        // Den 30. Februar rechnet PHP still in den März um.
+        return $moment->format('Y-m-d') === substr($text, 0, 10) ? $moment : null;
     }
 
     /**

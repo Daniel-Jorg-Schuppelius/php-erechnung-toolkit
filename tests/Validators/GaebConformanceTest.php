@@ -18,6 +18,7 @@ use ERechnungToolkit\Helper\Gaeb\{GaebTakeoffCalculator, GaebTakeoffRecord};
 use ERechnungToolkit\Parsers\GaebReader;
 use ERechnungToolkit\Validators\GaebSchemaValidator;
 use InvalidArgumentException;
+use PHPUnit\Framework\Attributes\Group;
 use Tests\Contracts\BaseTestCase;
 
 /**
@@ -29,7 +30,10 @@ use Tests\Contracts\BaseTestCase;
  *
  * Set `GAEB_REFERENCE_DIR` to point at the directory holding them; how to get
  * the material is described in `docs/GAEB/referenzmaterial.md`.
+ *
+ * The CI excludes the group and lets every other skipped test fail.
  */
+#[Group('gaeb-referenz')]
 class GaebConformanceTest extends BaseTestCase {
     private string $referenceDir;
 
