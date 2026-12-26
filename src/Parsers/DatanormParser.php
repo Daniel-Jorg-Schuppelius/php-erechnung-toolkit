@@ -14,6 +14,7 @@ namespace ERechnungToolkit\Parsers;
 
 use CommonToolkit\Enums\CurrencyCode;
 use CommonToolkit\Helper\Data\NumberHelper;
+use CommonToolkit\Helper\FileSystem\File;
 use CommonToolkit\ValueObjects\Money;
 use DateTimeImmutable;
 use ERechnungToolkit\Entities\Datanorm\{
@@ -140,11 +141,11 @@ final class DatanormParser {
      * Parses a DATANORM file from disk.
      */
     public function parseFile(string $filePath, string $encoding = 'CP850'): DatanormCatalog {
-        if (!file_exists($filePath)) {
+        if (!File::exists($filePath)) {
             $this->logErrorAndThrow(InvalidArgumentException::class, "File not found: {$filePath}");
         }
-        $content = file_get_contents($filePath);
-        if ($content === false) {
+        $content = File::tryRead($filePath);
+        if ($content === null) {
             $this->logErrorAndThrow(RuntimeException::class, "Failed to read file: {$filePath}");
         }
 

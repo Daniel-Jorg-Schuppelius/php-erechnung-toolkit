@@ -13,6 +13,7 @@ declare(strict_types=1);
 namespace ERechnungToolkit\Helper;
 
 use CommonToolkit\Contracts\Abstracts\ConfiguredHelperAbstract;
+use CommonToolkit\Helper\Data\JsonHelper;
 use CommonToolkit\Helper\FileSystem\File;
 use CommonToolkit\Helper\Shell;
 
@@ -99,7 +100,7 @@ final class KositCommandHelper extends ConfiguredHelperAbstract {
      */
     private static function validatorConfig(): array {
         if (self::$rawConfig === null) {
-            $decoded = json_decode(File::read(static::CONFIG_FILE), true);
+            $decoded = JsonHelper::tryDecode(File::read(static::CONFIG_FILE));
             self::$rawConfig = is_array($decoded) ? $decoded : [];
         }
         $entry = self::$rawConfig['javaExecutables'][self::VALIDATOR] ?? [];

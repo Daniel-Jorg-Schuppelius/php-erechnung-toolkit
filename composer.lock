@@ -4,20 +4,20 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "bab7b9e4d5e29ae11004c62849494de4",
+    "content-hash": "81abf46ee72901d33a75af43d598d284",
     "packages": [
         {
             "name": "dschuppelius/php-common-toolkit",
-            "version": "v2.25.1",
+            "version": "v2.29.1",
             "source": {
                 "type": "git",
                 "url": "https://github.com/DSchuppelius/php-common-toolkit.git",
-                "reference": "e8ab806beb4c4205d64ede7bbc02be6bc4262bec"
+                "reference": "47c6e65e683fc1eb58f6fcf4a9072f0bbc410b9f"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/DSchuppelius/php-common-toolkit/zipball/e8ab806beb4c4205d64ede7bbc02be6bc4262bec",
-                "reference": "e8ab806beb4c4205d64ede7bbc02be6bc4262bec",
+                "url": "https://api.github.com/repos/DSchuppelius/php-common-toolkit/zipball/47c6e65e683fc1eb58f6fcf4a9072f0bbc410b9f",
+                "reference": "47c6e65e683fc1eb58f6fcf4a9072f0bbc410b9f",
                 "shasum": ""
             },
             "require": {
@@ -25,9 +25,10 @@
                 "ext-bcmath": "*",
                 "ext-dom": "*",
                 "ext-intl": "*",
+                "ext-xmlreader": "*",
                 "ext-zip": "*",
                 "maxmind-db/reader": "^1.11",
-                "php": ">=8.1 <8.6",
+                "php": ">=8.2 <8.7",
                 "symfony/process": "^6.4 || ^7.0 || ^8.0"
             },
             "require-dev": {
@@ -63,7 +64,7 @@
                 "issues": "https://github.com/DSchuppelius/php-common-toolkit/issues",
                 "source": "https://github.com/DSchuppelius/php-common-toolkit"
             },
-            "time": "2026-12-24T07:55:59+00:00"
+            "time": "2026-12-26T02:15:01+00:00"
         },
         {
             "name": "dschuppelius/php-config-toolkit",
@@ -120,16 +121,16 @@
         },
         {
             "name": "dschuppelius/php-error-toolkit",
-            "version": "v2.9.0",
+            "version": "v2.10.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/DSchuppelius/php-error-toolkit.git",
-                "reference": "861f321467ff8f95ed8223936af48db4f0618332"
+                "reference": "1f9ac91d2fdd6b3c75c5da27933477f48526d816"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/DSchuppelius/php-error-toolkit/zipball/861f321467ff8f95ed8223936af48db4f0618332",
-                "reference": "861f321467ff8f95ed8223936af48db4f0618332",
+                "url": "https://api.github.com/repos/DSchuppelius/php-error-toolkit/zipball/1f9ac91d2fdd6b3c75c5da27933477f48526d816",
+                "reference": "1f9ac91d2fdd6b3c75c5da27933477f48526d816",
                 "shasum": ""
             },
             "require": {
@@ -178,7 +179,7 @@
                 "issues": "https://github.com/DSchuppelius/php-error-toolkit/issues",
                 "source": "https://github.com/DSchuppelius/php-error-toolkit"
             },
-            "time": "2026-12-25T10:12:59+00:00"
+            "time": "2026-12-25T16:02:03+00:00"
         },
         {
             "name": "maxmind-db/reader",

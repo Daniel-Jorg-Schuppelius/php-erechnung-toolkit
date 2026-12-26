@@ -14,6 +14,7 @@ namespace ERechnungToolkit\Parsers;
 
 use CommonToolkit\Enums\CurrencyCode;
 use CommonToolkit\Helper\Data\NumberHelper;
+use CommonToolkit\Helper\FileSystem\File;
 use CommonToolkit\ValueObjects\Money;
 use DateTimeImmutable;
 use DOMElement;
@@ -105,11 +106,11 @@ final class BmecatParser {
      * Parst einen BMEcat-Katalog aus einer Datei.
      */
     public function parseFile(string $filePath): BmecatCatalog {
-        if (!file_exists($filePath)) {
+        if (!File::exists($filePath)) {
             $this->logErrorAndThrow(InvalidArgumentException::class, "File not found: {$filePath}");
         }
-        $xml = file_get_contents($filePath);
-        if ($xml === false) {
+        $xml = File::tryRead($filePath);
+        if ($xml === null) {
             $this->logErrorAndThrow(RuntimeException::class, "Failed to read file: {$filePath}");
         }
 
@@ -356,7 +357,7 @@ final class BmecatParser {
             return null;
         }
         if (is_numeric($raw) && stripos($raw, 'e') !== false) {
-            $raw = number_format((float) $raw, self::PRICE_SCALE, '.', '');
+            $raw = NumberHelper::toUSFormat((float) $raw, self::PRICE_SCALE);
         }
 
         $normalized = NumberHelper::normalizeDecimalStringOrNull($raw);

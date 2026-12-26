@@ -12,6 +12,7 @@ declare(strict_types=1);
 
 namespace ERechnungToolkit\Validators;
 
+use CommonToolkit\Helper\FileSystem\{File, Folder};
 use ERechnungToolkit\Exceptions\MalformedXmlException;
 use ERechnungToolkit\Helper\XmlLoader;
 use ERRORToolkit\Traits\ErrorLog;
@@ -49,7 +50,7 @@ final class UblSchemaValidator {
      * Prüft, ob die gebündelten UBL-Schemas verfügbar sind.
      */
     public function isAvailable(): bool {
-        return is_dir($this->maindocDir);
+        return Folder::isDirectory($this->maindocDir);
     }
 
     /**
@@ -81,7 +82,7 @@ final class UblSchemaValidator {
             }
 
             $xsd = $this->maindocDir . DIRECTORY_SEPARATOR . self::SCHEMA[$root];
-            if (!is_file($xsd)) {
+            if (!File::isFile($xsd)) {
                 return ["UBL-Schema-Datei nicht gefunden: {$xsd}"];
             }
 
@@ -103,11 +104,11 @@ final class UblSchemaValidator {
      * @return list<string>
      */
     public function validateFile(string $filePath): array {
-        if (!is_file($filePath)) {
+        if (!File::isFile($filePath)) {
             return ["Datei nicht gefunden: {$filePath}"];
         }
-        $xml = file_get_contents($filePath);
-        if ($xml === false) {
+        $xml = File::tryRead($filePath);
+        if ($xml === null) {
             return ["Datei konnte nicht gelesen werden: {$filePath}"];
         }
         return $this->validate($xml);

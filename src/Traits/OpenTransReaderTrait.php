@@ -12,6 +12,7 @@ declare(strict_types=1);
 
 namespace ERechnungToolkit\Traits;
 
+use CommonToolkit\Helper\FileSystem\File;
 use DateTimeImmutable;
 use DOMDocument;
 use DOMElement;
@@ -50,11 +51,11 @@ trait OpenTransReaderTrait {
     }
 
     private function readOpenTransFile(string $filePath): string {
-        if (!file_exists($filePath)) {
+        if (!File::exists($filePath)) {
             $this->logErrorAndThrow(InvalidArgumentException::class, "File not found: {$filePath}");
         }
-        $xml = file_get_contents($filePath);
-        if ($xml === false) {
+        $xml = File::tryRead($filePath);
+        if ($xml === null) {
             $this->logErrorAndThrow(RuntimeException::class, "Failed to read file: {$filePath}");
         }
 

@@ -12,6 +12,7 @@ declare(strict_types=1);
 
 namespace ERechnungToolkit\Peppol;
 
+use CommonToolkit\Helper\FileSystem\File;
 use DOMDocument;
 use DOMElement;
 use DOMNode;
@@ -123,12 +124,12 @@ final class BisValidator implements ValidatorInterface {
     }
 
     public function validateFile(string $filePath): ValidationResult {
-        if (!is_file($filePath)) {
+        if (!File::isFile($filePath)) {
             $this->logErrorAndThrow(RuntimeException::class, "Datei nicht gefunden: $filePath");
         }
 
-        $xml = file_get_contents($filePath);
-        if ($xml === false) {
+        $xml = File::tryRead($filePath);
+        if ($xml === null) {
             $this->logErrorAndThrow(RuntimeException::class, "Datei konnte nicht gelesen werden: $filePath");
         }
 

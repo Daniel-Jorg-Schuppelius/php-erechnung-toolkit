@@ -167,7 +167,7 @@ final class DocumentRulesValidator {
             $filenames[$key] = $filename;
         }
 
-        if ($mime !== null && AttachmentMimeCode::fromExtension(pathinfo($filename, PATHINFO_EXTENSION)) !== $mime) {
+        if ($mime !== null && AttachmentMimeCode::fromExtension(File::extension($filename)) !== $mime) {
             $messages[] = $this->warning('TK-ATT-EXTENSION', "Unterlage {$label}: Die Endung von \"{$filename}\" passt nicht zum MIME-Code {$mime->value}.");
         }
 
