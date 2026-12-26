@@ -27,7 +27,7 @@ use ERechnungToolkit\Enums\{AttachmentMimeCode, ERechnungProfile, InvoiceType, P
 trait XRechnungDocuments {
     private string $leitwegId = '04011000-12345-03';
 
-    private function fullXRechnung(bool $creditNote = false, ?ERechnungProfile $profile = null): Document {
+    private function fullXRechnung(bool $creditNote = false, ?ERechnungProfile $profile = null, ?InvoiceType $type = null): Document {
         $euro = CurrencyCode::Euro;
         $consulting = new InvoiceLine(
             id: '1',
@@ -79,6 +79,9 @@ trait XRechnungDocuments {
         if ($creditNote) {
             $builder->withInvoiceType(InvoiceType::CREDIT_NOTE)
                 ->withPrecedingInvoiceReference('XR-2026-0815');
+        }
+        if ($type !== null) {
+            $builder->withInvoiceType($type);
         }
         if ($profile !== null) {
             $builder->withProfile($profile);

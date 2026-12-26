@@ -302,6 +302,12 @@ GaebReader                     GaebWriter
 - **`GaebBoq::getWarnings()`** nennt, was der Leser von GAEB 90 und GAEB 2000
   nicht deuten konnte (Feld ohne Zahl, abgebrochene Datei, Preis ohne Position).
   Eine zweite Position unter derselben Ordnungszahl lehnt der GAEB-90-Leser ab.
+  Bei DA XML und GAEB 2000 steht dort auch eine Währung, die kein bekannter Code
+  ist, und eine fehlende, sobald die Datei Beträge nennt; gelesen wird dann in
+  Euro. Dasselbe liefern `GaebOrder::getWarnings()` und `GaebCosting::getWarnings()`;
+  GAEB 90 kennt keine Währung, der Aufrufer nennt sie dem Leser.
+- **Namensraum mit Präfix** (`<g:GAEB xmlns:g="…">`) lesen Formaterkennung,
+  Parser und Schemaprüfung wie die Schreibweise ohne Präfix.
 - **[`GaebSchemaValidator`](../../src/Validators/GaebSchemaValidator.php)** prüft
   DA-XML gegen die mitgelieferten Schemata (siehe unten).
 
@@ -349,6 +355,33 @@ langer Verzeichnisse abweichen.
 > Gliederung. Jede `d84` ohne Titelstruktur hat Positionen ohne übergeordnete
 > Gruppe — eine Top-down-Summe verlöre sie stillschweigend.
 
+### Was in die Summe zählt
+
+`documentTotal()`, `sectionTotal()` und `markupBase()` folgen der Art der
+Position. Den eigenen Gesamtbetrag einer Position, die nicht mitzählt, liefert
+weiter `itemTotal()`:
+
+| Position | in der Summe |
+| -------- | ------------ |
+| Normal- und Grundposition | ja |
+| Bedarfsposition mit Gesamtbetrag (`WithTotal`) | ja |
+| Bedarfsposition ohne Gesamtbetrag (`WithoutTotal`) | nein |
+| Wahlposition (Alternative) | nein |
+| Zuschlagsposition | mit ihrem Zuschlagsbetrag |
+| nicht angeboten oder entfallen | nein |
+
+Hat der Auftraggeber entschieden, gilt das: Eine beauftragte Wahl- oder
+Bedarfsposition zählt, eine dafür aufgegebene Grundposition nicht
+(`GaebItem::isCommissioned()`, gelesen aus `Accepted` und `ProvisAccpt`). In den
+Rechnungsphasen zählt jede Position, denn dort steht nur Ausgeführtes. Die Phase
+kommt aus dem Dokument; wer es in einer anderen schreibt, gibt sie als letzten
+Parameter mit.
+
+Nicht in der Summe berücksichtigt sind Angaben an einer Gliederungsstufe: Nachlass
+(`afterDiscount()`), Pauschale (`TotalLSUM`) und eine ganze Stufe als
+Wahlausführung (`ALNBSerNo`). Eine X84 nennt die Art der Position nicht; ihre
+Summe stimmt nur mit den Arten aus der zugehörigen X83.
+
 ## Katalogzuordnung und DIN 276
 
 Warum werben AVA-Anbieter durchgängig mit „DIN 276 integriert"? Weil GAEB dafür
@@ -381,46 +414,62 @@ den Formelkatalog nach:
 
 | Nr.  | Formel                                   | Nr.  | Formel                           |
 | ---- | ---------------------------------------- | ---- | -------------------------------- |
-| `00` | Rechenansatz (vorzeichenbehaftete Summe) | `14` | Dreieckspyramidenstumpf          |
+| `00` | Rechenansatz mit `+`, `-`, `*`, `/`      | `14` | Dreieckspyramidenstumpf          |
 | `01` | Dreieck aus Grundseite und Höhe          | `15` | Rechteckpyramidenstumpf          |
 | `02` | Dreieck aus zwei Seiten und Winkel       | `20` | Pythagoras                       |
 | `03` | Dreieck aus drei Seiten (Heron)          | `21` | Polygonlänge aus Koordinaten     |
 | `04` | Rechteck / Quader                        | `22` | Vieleckfläche (Gauß)             |
 | `05` | Trapez                                   | `23` | Flächen/Massen aus Querprofilen  |
 | `07` | Kreissektor / Zylindersektor             | `25` | Stationierte Trapezprofile       |
-| `08` | Kreisringsektor / Hohlzylindersektor     | `30` | Quadratwurzel                    |
+| `08` | Kreisringsektor / Hohlzylindersektor     | `30` | Quadratwurzel eines Ansatzes     |
 | `09` | Parabelsegment                           | `31` | Arithmetisches Mittel            |
 | `10` | Tangenteneck                             | `32` | Quadratisches Mittel             |
 | `11` | Kegelstumpfsektormantel                  | `91` | Freie Formel (Ausdruck)          |
 | `12` | Kegelstumpfsektor                        |      |                                  |
 | `13` | Prisma über Dreieck mit drei Höhen       |      |                                  |
 
-Fünf Eigenheiten prägen die Umsetzung:
+Sechs Eigenheiten prägen die Umsetzung:
 
 1. **Winkel stehen in Gon**, nicht in Grad — 100 Gon sind der rechte Winkel.
 2. **Jede Flächenformel wird mit einem Zusatzwert zur Körperformel.** Ein
    Rechteck mit drittem Wert ist ein Quader; das gilt durchgängig und ist in
    `withHeight()` einmal umgesetzt statt je Formel wiederholt.
-3. **Sechs Formeln laufen über mehrere Sätze** bis zu einem abschließenden `=`:
+3. **Neun Formeln laufen über mehrere Sätze** bis zu einem abschließenden `=`:
    der Rechenansatz `00`, beide Koordinatenformeln `21`/`22`, die Profilformeln
-   `23`/`25` und die freie Formel `91`, deren Ausdruck sich über bis zu 20
-   Zeilen erstrecken darf. Sie werden als Gruppe gesammelt und erst beim
-   Abschluss gerechnet; eine Gruppe **ohne** `=` wird als unvollständig
-   gemeldet.
-4. **Das Vorzeichen steht vor seinem Wert**, und weil die Felder rechtsbündig
-   sind, liegen Leerzeichen dazwischen (`+ 24300`). Das Vorzeichen des ersten
-   Wertes einer Folgezeile steht hinter dem letzten Feld der Zeile davor — der
-   Parser hält es als eigenen Eintrag fest, sonst ginge es verloren.
+   `23`/`25`, die Wurzel `30`, die Mittelwerte `31`/`32` und die freie Formel `91`,
+   deren Ausdruck sich über bis zu 20 Zeilen erstrecken darf. Sie werden als Gruppe
+   gesammelt und erst beim Abschluss gerechnet. Eine Gruppe **ohne** `=` endet, wo
+   eine andere Formel folgt, und wird als unvollständig gemeldet; ohne `=` gelten
+   nur ein Mittelwert aus einer einzelnen Zeile und ein einzelner Wert unter `00`
+   oder `30`, dem kein Rechenzeichen folgt.
+4. **Das Rechenzeichen steht vor seinem Wert**, und weil die Felder rechtsbündig
+   sind, liegen Leerzeichen dazwischen (`+ 24300`). `00` und `30` kennen `+`, `-`,
+   `*` und `/`, Punkt vor Strich; ein Wert ohne Rechenzeichen wird addiert. Das
+   Zeichen des ersten Wertes einer Folgezeile steht hinter dem letzten Feld der
+   Zeile davor — der Parser hält es als eigenen Eintrag fest, sonst ginge es
+   verloren. In `20` entscheidet es die Richtung: `a + b` gibt die Hypotenuse,
+   `c - a` die andere Kathete.
 5. **Adressen gelten dokumentweit.** Eine Position darf die Zwischensumme einer
-   anderen übernehmen (REB 23.003 Ausgabe 2009: Verweise auf höhere
-   Ordnungszahlen sind ausdrücklich erlaubt). Dafür gibt es `document()`, das
-   ein ganzes Verzeichnis in Dateireihenfolge rechnet und die Adressen
-   fortschreibt — `total()` je Position allein liefe bei solchen Verweisen ins
-   Leere.
+   anderen übernehmen, vorwärts wie rückwärts (REB-VB 23.003, Abschnitt 2.2.6).
+   Dafür gibt es `document()`, das ein ganzes Verzeichnis in Dateireihenfolge
+   rechnet und die Adressen fortschreibt — `total()` je Position allein kennt nur
+   die eigenen Zeilen und die mitgegebenen `results`. Bleibt eine Zeile offen, folgt
+   ein weiterer Durchgang mit den Ergebnissen der späteren Zeilen; die Summen
+   beginnen dabei jedes Mal von vorn. Kein Ergebnis haben Kreisverweise, der
+   Vorwärtsverweis auf eine doppelt vergebene Adresse und das Ende einer Kette von
+   mehr als 19 Vorwärtsverweisen. Sie stehen unter `skipped`.
+6. **`Z` und `P` schließen eine Summe ab, zählen selbst aber mit.** Wer auf die
+   Adresse einer solchen Zeile verweist, bekommt die Summe, nicht das Ergebnis der
+   Zeile (REB-VB 23.003, Abschnitt 2.2.4). Die Zwischensumme `Z` umfasst die
+   Ergebnisse der Position mit gleichem Zwischensummen-Index seit dem vorigen `Z`
+   oder `P`, die Positionssumme `P` alle seit dem vorigen `P`; Hilfswerte bleiben
+   außen vor. Bei mehrzeiligen Ansätzen steht das Kennzeichen in der letzten Zeile.
+   Eine Zeile mit Kennzeichen, aber ohne Werte, speichert nur die Summe.
 
 Die Koordinatenformeln `21`/`22` nehmen eine unbegrenzte Liste von y/z-Paaren;
-ein einzelner Wert am Ende ist die Dicke `D` und hebt das Ergebnis eine
-Dimension höher (Länge → Fläche, Fläche → Volumen). Die Profilformeln `23`/`25`
+ein einzelner Wert am Ende von `getValues()` ist die Dicke `D` und hebt das
+Ergebnis eine Dimension höher (Länge → Fläche, Fläche → Volumen). Im Satz steht
+sie im ersten Wertbereich der letzten Zeile, vor den Koordinaten. Die Profilformeln `23`/`25`
 sind beides Trapezregeln über eine Stationskette
 (`R = |Stᵢ − Stᵢ₋₁| · (Fᵢ + Fᵢ₋₁) / 2`) und unterscheiden sich nur darin, woher
 die Fläche einer Station kommt: `23` bekommt sie fertig (meist per Adresse aus
@@ -431,11 +480,30 @@ Die freie Formel `91` enthält einen Ausdruck aus einer fremden Datei. Er wird
 rekursiver Abstieg über die vier Grundrechenarten, Potenz und Klammern) — `eval`
 würde einer eingelieferten Datei den Prozess öffnen.
 
-> Der Formelkatalog ist gegen die **BVBS-Prüfdatei zur Mengenermittlung**
-> abgeglichen: Alle 105 Rechenzeilen werden gerechnet, keine bleibt übrig. Wo
+> Der Formelkatalog ist gegen die **BVBS-Prüfdatei zur Mengenermittlung** (3.2 und
+> 3.3) abgeglichen: Die Mengen aller 14 Positionen stimmen mit dem Musterausdruck
+> überein, und keine der 105 Zeilen bleibt übrig. Wo
 > eine Formel doch einmal unbekannt ist, meldet der Rechner sie über `skipped` —
 > ein falsch geratenes Aufmaß wäre in der Abrechnung teurer als eine fehlende
 > Zeile.
+
+Dasselbe gilt für ein **Feld, das der Rechner nicht deuten kann**: Buchstaben, ein
+Dezimaltrenner außerhalb der Station von `23`/`25`, ein unlesbarer Faktor, ein
+Verweis auf eine Adresse ohne Ergebnis. Die Zeile hat dann keinen Wert — sie zählt
+nicht als 0 und nicht mit dem lesbaren Rest — und steht samt Grund unter `skipped`,
+ebenso ein gescheiterter Hilfswert und jede Zeile, die auf ihn verweist.
+
+Genauso gemeldet wird, was sich zwar lesen, aber nicht eindeutig rechnen lässt:
+
+- Werte ohne Formelnummer; Kommentarzeilen und Erläuterungen ohne Werte sind Text,
+- mehr Werte, als die Formel nimmt (`01`–`15`, `20`, je Zeile auch `23` und `25`),
+- ein leeres Feld zwischen den Werten und eine Station ohne Fläche,
+- bei mehrzeiligen Ansätzen ein Faktor, der nicht in der ersten, oder ein
+  Kennzeichen, das nicht in der letzten Zeile steht.
+
+Fehlt ein Ergebnis in einer Zwischen- oder Positionssumme, hat auch deren Adresse
+keins. Wer nur `quantity` und `lines` auswertet, übersieht das. Adressen gelten mit
+und ohne führende Nullen als gleich (`1A0`, `0001A0`).
 
 ### Satzaufbau
 
@@ -445,18 +513,48 @@ zurück:
 
 | Spalte (0-basiert) | Inhalt                                                                        |
 | ------------------ | ----------------------------------------------------------------------------- |
-| 12                 | Kennzeichen (` ` Rechenzeile, `*` Kommentar, `H` Hilfswert, `Z` Zwischensumme) |
+| 11                 | Zwischensummen-Index (V)                                                      |
+| 12                 | Kennzeichen (` ` Rechenzeile, `*` Kommentar, `H` Hilfswert, `Z` Zwischensumme, `P` Positionssumme, `S` Schätzmenge) |
 | 13–21              | Erläuterung (bei Kommentarzeilen 13–68)                                       |
-| 22                 | Vorzeichen des Faktors                                                        |
+| 22                 | Vorzeichen des Faktors; ohne Faktor ein einfacher Abzug                       |
 | 23–28              | Faktor                                                                        |
 | 29–30              | Formelnummer                                                                  |
-| 33–67              | fünf Wertfelder à 7, rechtsbündig                                             |
-| 40–67              | **abweichend bei 21/22:** vier Wertfelder ab Spalte 41                        |
+| 31–39              | erster Wert, neun Stellen, rechtsbündig; bei 21/22 die Dicke `D`              |
+| 40–67              | vier Felder à 7: eine Stelle Rechenzeichen, sechs Stellen Wert, rechtsbündig  |
+| 31–68              | **abweichend bei 91:** der Ausdruck samt `=`                                  |
+| 68                 | Rechenzeichen des ersten Wertes der Folgezeile oder `=`                       |
 | 69–74              | Adresse                                                                       |
 
 Die Sätze der Prüfdatei überstehen diesen Weg **byteweise** — der schärfste
 Nachweis für die Grenzen, weil eine Verschiebung um ein Zeichen dort sofort
 auffällt, während sie in der Rechnung lange unbemerkt bliebe.
+
+#### Aufmaß schreiben
+
+X31 und DA11 entstehen aus denselben Sätzen. Was nicht in einen passt, läuft über
+mehrere oder wird abgelehnt — gekürzt ergäbe es beim Empfänger still eine andere Menge:
+
+- **Mehrere Sätze:** Die Formeln 00, 21, 22, 30, 31, 32 und 91 laufen über so viele
+  Sätze, wie sie brauchen (00 und 91 höchstens 20 Sätze, 30 bis 32 höchstens 100
+  Werte). Erläuterung und Faktor stehen im ersten Satz, Kennzeichen, Adresse und `=`
+  im letzten, der Zwischensummen-Index in jedem. Ein Wert von sieben bis neun Stellen
+  beginnt einen neuen Satz, weil nur das erste Feld so breit ist. Die freie Formel
+  wechselt den Satz nur zwischen Zahlen, Adressen, Funktionsnamen und Rechenzeichen.
+- **Rechenzeichen:** In den Formeln 00, 20 und 30 steht vor jedem weiteren Wert ein
+  Rechenzeichen; ein Wert ohne eigenes bekommt das Plus.
+- **Adressen:** Sie legen die Reihenfolge der Sätze innerhalb einer Ordnungszahl fest
+  (Abschnitt 2.2.5). Trägt eine Zeile eine Adresse, bekommen die Sätze davor deshalb die
+  nächsten freien darunter, nie eine im Dokument vergebene. Zeilen ohne Adresse
+  bleiben ohne; dort gilt die Reihenfolge der Datei.
+- **Ablehnung:** Zu breite Werte, Faktoren, Adressen und Kennzeichen, zu viele Werte
+  für die Formel, leere Werte am Ende und fehlende freie Adressen führen zu einer
+  `TakeoffRecordException` (eine `InvalidArgumentException`). `getItem()`, `getRow()`
+  und `getField()` nennen Position, Zeile und Feld.
+- **Erläuterungen** werden auf ihr Feld gekürzt (9 Stellen, Kommentarzeilen 56); das
+  Verlustprotokoll zählt sie und nennt die ersten Stellen.
+
+`GaebTakeoffRecord::split()` liefert die Zeilen einer Rechnung einzeln,
+[`GaebTakeoffSheet`](../../src/Helper/Gaeb/GaebTakeoffSheet.php) die Sätze einer Position.
 
 Die DA11-Datei setzt vor genau diesen Satz ihren eigenen Rahmen:
 

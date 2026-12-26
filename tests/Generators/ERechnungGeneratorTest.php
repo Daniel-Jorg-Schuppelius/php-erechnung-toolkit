@@ -18,8 +18,10 @@ use DOMNode;
 use DOMXPath;
 use ERechnungToolkit\Builders\ERechnungDocumentBuilder;
 use ERechnungToolkit\Entities\{Document, Party, PostalAddress};
-use ERechnungToolkit\Enums\{ERechnungProfile, TaxCategory};
+use ERechnungToolkit\Enums\{ERechnungProfile, InvoiceType, TaxCategory};
 use ERechnungToolkit\Generators\ERechnungGenerator;
+use ERechnungToolkit\Parsers\ERechnungParser;
+use ERechnungToolkit\Validators\UblSchemaValidator;
 use Tests\Contracts\{BaseTestCase, XRechnungDocuments};
 
 /**
@@ -216,6 +218,28 @@ class ERechnungGeneratorTest extends BaseTestCase {
 
         $this->assertStringContainsString('CreditNote', $xml);
         $this->assertStringContainsString('381', $xml); // Credit note type code
+    }
+
+    /**
+     * Gutschriftverfahren: 389 ist eine Rechnung des Leistungsempfängers und steht deshalb in der
+     * Wurzel Invoice; die CreditNote-Codeliste kennt den Code nicht.
+     */
+    public function test_self_billed_invoice_is_a_ubl_invoice(): void {
+        $document = $this->fullXRechnung(type: InvoiceType::SELF_BILLED_INVOICE);
+        $xml = $this->generator->generateUbl($document);
+
+        $dom = new DOMDocument;
+        $dom->loadXML($xml);
+        $this->assertSame('Invoice', $dom->documentElement?->localName);
+        $this->assertStringContainsString('<cbc:InvoiceTypeCode>389</cbc:InvoiceTypeCode>', $xml);
+        $this->assertStringContainsString('<cac:InvoiceLine>', $xml);
+        $this->assertStringContainsString('<cbc:DueDate>2026-10-17</cbc:DueDate>', $xml);
+        $this->assertStringNotContainsString('CreditNote', $xml);
+        $this->assertSame([], (new UblSchemaValidator)->validate($xml));
+
+        $parsed = (new ERechnungParser)->parse($xml);
+        $this->assertSame(InvoiceType::SELF_BILLED_INVOICE, $parsed->getInvoiceType());
+        $this->assertFalse($parsed->getInvoiceType()->isCredit());
     }
 
     public function test_x_rechnung_document_to_xml(): void {

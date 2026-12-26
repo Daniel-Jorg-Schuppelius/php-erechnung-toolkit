@@ -15,7 +15,7 @@ namespace ERechnungToolkit\Helper\Gaeb;
 use CommonToolkit\Enums\RoundingMode;
 use CommonToolkit\ValueObjects\Money;
 use ERechnungToolkit\Entities\Gaeb\{GaebBoq, GaebItem, GaebTotals};
-use ERechnungToolkit\Enums\GaebItemType;
+use ERechnungToolkit\Enums\{GaebItemType, GaebPhase};
 
 /**
  * Sums of a bill of quantity, following the arithmetic GAEB prescribes.
@@ -29,7 +29,12 @@ use ERechnungToolkit\Enums\GaebItemType;
  *
  * Items the bidder declined (`NotOffered`) and items marked as not applicable
  * carry no money and stay out of every sum. Markup items are a percentage on
- * other items, so they are never summed as quantity times price.
+ * other items, so they enter the sums with their markup amount, never as
+ * quantity times price.
+ *
+ * An alternative replaces its base item and a provisional item without total is
+ * priced only for the case that it is needed: both have a total of their own
+ * ({@see itemTotal()}) but stay out of the sums until the client orders them.
  */
 final class GaebCalculator {
     /** Amounts travel with two decimals; only the unit price is finer. */
@@ -67,16 +72,17 @@ final class GaebCalculator {
 
     /**
      * Sum of a group: its own items plus the groups below it. Pass null to sum
-     * the items that hang directly under the bill of quantity.
+     * the items that hang directly under the bill of quantity. The phase is the
+     * one of the document unless it is written as another one.
      */
-    public function sectionTotal(GaebBoq $boq, ?string $reference): Money {
+    public function sectionTotal(GaebBoq $boq, ?string $reference, ?GaebPhase $phase = null): Money {
         $sum = Money::zero($boq->getCurrency(), self::AMOUNT_SCALE);
 
         foreach ($boq->getItems() as $item) {
             if ($item->getSectionReference() !== $reference) {
                 continue;
             }
-            $total = $this->itemTotal($item);
+            $total = $this->contribution($boq, $item, $phase);
             if ($total !== null) {
                 $sum = $sum->plus($total);
             }
@@ -84,7 +90,7 @@ final class GaebCalculator {
 
         foreach ($boq->getSections() as $section) {
             if ($section->getParentReference() === $reference) {
-                $sum = $sum->plus($this->sectionTotal($boq, $section->getReference()));
+                $sum = $sum->plus($this->sectionTotal($boq, $section->getReference(), $phase));
             }
         }
 
@@ -96,11 +102,12 @@ final class GaebCalculator {
      *
      * The type decides which those are (GAEB `MarkupType`). `AllInCat` takes
      * the group the markup item stands in, minus the markup items themselves:
-     * a markup on a markup would compound and is not what the form means.
+     * a markup on a markup would compound and is not what the form means. What
+     * stays out of the sums stays out of the base as well.
      * The other two types name their base explicitly in the document, so it is
      * taken from there rather than guessed.
      */
-    public function markupBase(GaebBoq $boq, GaebItem $item): Money {
+    public function markupBase(GaebBoq $boq, GaebItem $item, ?GaebPhase $phase = null): Money {
         $zero = Money::zero($boq->getCurrency(), self::AMOUNT_SCALE);
         if ($item->getMarkupType()?->derivesBaseFromStructure() !== true) {
             return $item->getMarkupBase() ?? $zero;
@@ -114,7 +121,7 @@ final class GaebCalculator {
             if ($other->getType() === GaebItemType::Markup || $other->getType() === GaebItemType::Note) {
                 continue;
             }
-            $total = $this->itemTotal($other);
+            $total = $this->contribution($boq, $other, $phase);
             if ($total !== null) {
                 $sum = $sum->plus($total);
             }
@@ -127,13 +134,13 @@ final class GaebCalculator {
      * Amount a markup item contributes: its rate applied to the base. The rate
      * is a percentage, so a base of 1.000 EUR at 5 makes 50 EUR.
      */
-    public function markupAmount(GaebBoq $boq, GaebItem $item): Money {
+    public function markupAmount(GaebBoq $boq, GaebItem $item, ?GaebPhase $phase = null): Money {
         $rate = $item->getUnitPrice();
         if ($rate === null) {
             return Money::zero($boq->getCurrency(), self::AMOUNT_SCALE);
         }
 
-        return $this->markupBase($boq, $item)
+        return $this->markupBase($boq, $item, $phase)
             ->withScale(self::AMOUNT_SCALE, RoundingMode::HalfUp)
             ->percentage($rate->getAmount(), RoundingMode::HalfUp);
     }
@@ -143,17 +150,48 @@ final class GaebCalculator {
      * groups: a bid file carries prices without any group at all, and a position
      * whose group is missing would silently drop out of a sum built top down.
      */
-    public function documentTotal(GaebBoq $boq): Money {
+    public function documentTotal(GaebBoq $boq, ?GaebPhase $phase = null): Money {
         $sum = Money::zero($boq->getCurrency(), self::AMOUNT_SCALE);
 
         foreach ($boq->getItems() as $item) {
-            $total = $this->itemTotal($item);
+            $total = $this->contribution($boq, $item, $phase);
             if ($total !== null) {
                 $sum = $sum->plus($total);
             }
         }
 
         return $sum;
+    }
+
+    /** What an item adds to the sums; null when it stays out of them. */
+    private function contribution(GaebBoq $boq, GaebItem $item, ?GaebPhase $phase = null): ?Money {
+        if (!$this->countsTowardsTotal($item, $phase ?? $boq->getPhase())) {
+            return null;
+        }
+        if ($item->getType() !== GaebItemType::Markup) {
+            return $this->itemTotal($item);
+        }
+        if ($item->isNotOffered() || $item->isNotApplicable()) {
+            return null;
+        }
+
+        return $item->getTotalPrice()?->withScale(self::AMOUNT_SCALE, RoundingMode::HalfUp) ?? $this->markupAmount($boq, $item, $phase);
+    }
+
+    private function countsTowardsTotal(GaebItem $item, ?GaebPhase $phase): bool {
+        // Eine Rechnung führt nur Ausgeführtes; ob es vorher Wahl oder Bedarf war, spielt keine Rolle mehr.
+        if ($phase?->carriesBilledQuantity() === true) {
+            return true;
+        }
+        if ($item->isCommissioned() !== null) {
+            return $item->isCommissioned();
+        }
+
+        $provisional = $item->getProvisionKind() !== null || $item->getType() === GaebItemType::Optional;
+
+        return $item->getType() !== GaebItemType::Alternative
+            && ($item->getAlternativeNo() ?? 0) === 0
+            && (!$provisional || $item->getProvisionKind() === 'WithTotal');
     }
 
     /**

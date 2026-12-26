@@ -138,6 +138,44 @@ class UglParserTest extends BaseTestCase {
         $this->assertTrue($byAmount['20.00']->isCharge());
     }
 
+    /** Buchstaben in Zahlenfeldern der Position (POA) und des Zuschlags (POZ) bleiben nicht unbemerkt. */
+    public function test_letters_in_a_numeric_field_are_reported(): void {
+        $ugl = OrderBuilder::xbestellung('ORD-1')
+            ->withIssueDate(new DateTimeImmutable('2026-06-25'))
+            ->withBuyer('Installateur Mueller')
+            ->withBuyerAddress('Rohrweg 1', '12345', 'Musterstadt')
+            ->withSeller('GC Grosshandel', 'DE123456789')
+            ->withSellerAddress('Lagerstr 2', '54321', 'Lieferstadt')
+            ->addLine('Pumpe', 2, 120.00, UnitCode::PIECE, 'ART-1')
+            ->addCharge(5.00, 'Mindermengenzuschlag')
+            ->build()
+            ->toUgl();
+        $this->parser->parse($ugl);
+        $this->assertSame([], $this->parser->getNotices());
+
+        $fields = [
+            'POA: Positionsnummer ist keine Zahl, als 0 gelesen.' => ['POA', 4, 10],
+            'Position 1: Menge ist keine Zahl, als 0 gelesen.' => ['POA', 39, 11],
+            'Position 1: Einzelpreis ist keine Zahl, als 0 gelesen.' => ['POA', 130, 11],
+            'Position 1: Preiseinheit ist keine Zahl, nicht übernommen.' => ['POA', 141, 1],
+            'Position 1: Positionswert ist keine Zahl, als 0 gelesen.' => ['POA', 142, 11],
+            'Position 1: Steuersatz ist keine Zahl, nicht übernommen.' => ['POA', 189, 5],
+            'POZ: Zuschlagsbetrag ist keine Zahl, als 0 gelesen.' => ['POZ', 117, 11],
+        ];
+        foreach ($fields as $notice => [$type, $from, $length]) {
+            $records = array_map(
+                static fn (string $record): string => str_starts_with($record, $type)
+                    ? substr_replace($record, str_pad('O', $length, '1'), $from - 1, $length)
+                    : $record,
+                explode("\r\n", $ugl)
+            );
+
+            $this->parser->parse(implode("\r\n", $records));
+
+            $this->assertSame([$notice], $this->parser->getNotices());
+        }
+    }
+
     public function test_rejects_non_ugl_content(): void {
         $this->expectException(RuntimeException::class);
         $this->parser->parse("<?xml version=\"1.0\"?>\n<Order/>\n");

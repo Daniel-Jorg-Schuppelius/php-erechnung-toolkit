@@ -221,7 +221,7 @@ final class UglGenerator {
     }
 
     private function pot(OrderLine $line, int $position): string {
-        $note = (string) $line->getNote();
+        $note = $this->singleLine((string) $line->getNote());
 
         $rec = $this->blank();
         $rec = $this->putAlpha($rec, 1, 3, 'POT');
@@ -314,8 +314,14 @@ final class UglGenerator {
         return substr_replace($record, $value, $from - 1, $length);
     }
 
+    /** Ein Umbruch im Feld beendet den Satz; der Rest würde als eigener Satz gelesen. */
+    private function singleLine(string $value): string {
+        return (string) preg_replace('/\r\n|[\x00-\x1F\x7F]/', ' ', $value);
+    }
+
     /** Converts a UTF-8 field value to the single-byte UGL codepage (1 byte/char). */
     private function encode(string $value): string {
+        $value = $this->singleLine($value);
         $encoded = @iconv('UTF-8', self::ENCODING . '//TRANSLIT', $value);
 
         return $encoded !== false ? $encoded : $value;

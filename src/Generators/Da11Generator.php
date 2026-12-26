@@ -15,7 +15,7 @@ namespace ERechnungToolkit\Generators;
 use CommonToolkit\Helper\Data\StringHelper;
 use ERechnungToolkit\Entities\Gaeb\{GaebBoq, GaebItem};
 use ERechnungToolkit\Enums\GaebFormat;
-use ERechnungToolkit\Helper\Gaeb\{GaebCharset, GaebOrdinalLayout, GaebOrdinalMask, GaebTakeoffRecord};
+use ERechnungToolkit\Helper\Gaeb\{GaebCharset, GaebOrdinalLayout, GaebOrdinalMask, GaebTakeoffRecord, GaebTakeoffSheet};
 use InvalidArgumentException;
 
 /**
@@ -65,7 +65,7 @@ final class Da11Generator {
     /**
      * @param string|null $mask ordinal number mask to use instead of the one that follows from the document
      *
-     * @throws InvalidArgumentException If the ordinal numbers do not fit nine places
+     * @throws InvalidArgumentException If the ordinal numbers do not fit nine places or a line does not fit its record
      */
     public function generate(GaebBoq $boq, ?string $mask = null, ?string $contract = null): string {
         $this->losses = [];
@@ -98,14 +98,16 @@ final class Da11Generator {
         }
         $lines = [$this->header($title, $layout->getMask()->toString(), $contract)];
 
+        $sheet = new GaebTakeoffSheet($boq, $this->record);
         foreach ($surveyed as $item) {
             $reference = StringHelper::pad($layout->item($item), self::MASK_LENGTH);
-            foreach ($item->getTakeoffLines() as $line) {
-                // Datenart und Ordnungszahl stehen vor dem Satz; ab Stelle 13
+            foreach ($sheet->rows($item) as $row) {
+                // Datenart und Ordnungszahl stehen vor dem Satz; ab Stelle 12
                 // ist er mit dem der X31 identisch.
-                $lines[] = '11' . $reference . ' ' . $this->fit(mb_substr($this->record->render($line), 12), $replaced);
+                $lines[] = '11' . $reference . $this->fit(mb_substr($row, 11), $replaced);
             }
         }
+        $this->losses = [...$this->losses, ...$sheet->getLosses()];
 
         if ($replaced > 0) {
             $this->losses[] = "{$replaced} Zeichen kennt die Codepage 850 nicht; dort steht ein Fragezeichen.";

@@ -71,6 +71,44 @@ class UglGeneratorTest extends BaseTestCase {
         }
     }
 
+    /** Ein Umbruch in einem Textfeld darf keinen Satz teilen und keinen unterschieben. */
+    public function test_line_breaks_stay_inside_their_field(): void {
+        $text = static fn (string $field): string => "{$field}\r\nPOA0000000099\n\t\x1A";
+        $order = OrderBuilder::xbestellung($text('B-1'))
+            ->withIssueDate(new DateTimeImmutable('2026-06-25'))
+            ->withBuyer($text('Mueller'))
+            ->withBuyerReference($text('K1'))
+            ->withBuyerContact($text('Meier'))
+            ->withSeller('GC Grosshandel')
+            ->withSalesOrderId($text('A-1'))
+            ->withDeliveryAddress($text('Weg 1'), $text('12345'), $text('Bonn'), name: $text('Lager'), contact: $text('Schulz'), note: $text('Hof'))
+            ->addNote($text('Notiz'))
+            ->addCharge('5.00', $text('Zuschlag'))
+            ->addOrderLine(new OrderLine(
+                id: '1',
+                quantity: 1.0,
+                unitCode: UnitCode::PIECE,
+                netAmount: Money::of('10.00', CurrencyCode::Euro),
+                itemName: $text('Kabel'),
+                unitPrice: Money::of('10.00', CurrencyCode::Euro),
+                itemDescription: $text('grau'),
+                sellersItemId: $text('ART'),
+                note: str_repeat('x', 39) . "\r\nPOA0000000099",
+            ))
+            ->build();
+
+        $records = preg_split('/\r\n|\r|\n/', $this->generator->generateOrder($order, supplierNo: $text('L1'))) ?: [];
+
+        $this->assertSame(['KOP', 'ADR', 'POA', 'POT', 'POZ', 'END', ''], array_map(static fn (string $record): string => substr($record, 0, 3), $records));
+        foreach (array_slice($records, 0, -1) as $record) {
+            $this->assertSame(350, strlen($record));
+            $this->assertDoesNotMatchRegularExpression('/[\x00-\x1F]/', $record);
+        }
+        $this->assertSame('Kabel POA0000000099', $this->field($records[2], 50, 89));
+        $this->assertSame(str_repeat('x', 39), $this->field($records[3], 24, 63));
+        $this->assertSame('POA0000000099', $this->field($records[3], 64, 103));
+    }
+
     public function test_kop_header_fields(): void {
         $kop = $this->records($this->generator->generateOrder($this->order))[0];
 

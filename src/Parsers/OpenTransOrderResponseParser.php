@@ -16,7 +16,7 @@ use CommonToolkit\Enums\CurrencyCode;
 use DateTimeImmutable;
 use DOMElement;
 use ERechnungToolkit\Entities\{OrderResponse, OrderResponseLine};
-use ERechnungToolkit\Helper\{DecimalText, LineAmountCalculator};
+use ERechnungToolkit\Helper\DecimalText;
 use ERechnungToolkit\Traits\OpenTransReaderTrait;
 use ERRORToolkit\Traits\ErrorLog;
 
@@ -37,7 +37,7 @@ final class OpenTransOrderResponseParser {
 
         $response = new OrderResponse(
             orderId: $this->getValue("{$info}/ot:ORDER_ID") ?? '',
-            responseDate: $this->getDate("{$info}/ot:ORDERRESPONSE_DATE") ?? new DateTimeImmutable('now'),
+            responseDate: $this->getDocumentDate("{$info}/ot:ORDERRESPONSE_DATE", 'ORDERRESPONSE_DATE'),
             buyer: $this->readParty("{$info}/ot:PARTIES", 'buyer'),
             seller: $this->readParty("{$info}/ot:PARTIES", 'supplier'),
             currency: $currency,
@@ -67,7 +67,7 @@ final class OpenTransOrderResponseParser {
             quantity: $this->readQuantity($this->getNodeValue($node, 'ot:QUANTITY'), $id),
             unitCode: $this->readUnitCode($this->getNodeValue($node, 'bmecat:ORDER_UNIT'), $id),
             itemName: $this->getNodeValue($node, 'ot:PRODUCT_ID/bmecat:DESCRIPTION_SHORT') ?? '',
-            unitPrice: LineAmountCalculator::unitPriceOrNull($this->getNodeValue($node, 'ot:PRODUCT_PRICE_FIX/bmecat:PRICE_AMOUNT'), $currency),
+            unitPrice: $this->readUnitPriceOrNull($this->getNodeValue($node, 'ot:PRODUCT_PRICE_FIX/bmecat:PRICE_AMOUNT'), $currency, "Position {$id}: PRICE_AMOUNT"),
             sellersItemId: $this->getNodeValue($node, 'ot:PRODUCT_ID/bmecat:SUPPLIER_PID'),
             buyersItemId: $this->getNodeValue($node, 'ot:PRODUCT_ID/bmecat:BUYER_PID'),
             deliveryDate: $this->getDate('ot:DELIVERY_DATE/ot:DELIVERY_START_DATE', $node) ?? $headerDelivery,

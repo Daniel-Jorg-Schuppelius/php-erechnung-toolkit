@@ -17,7 +17,7 @@ use CommonToolkit\ValueObjects\Money;
 use ERechnungToolkit\Entities\Gaeb\{GaebCatalogAssignment, GaebCostElement, GaebCosting};
 use ERechnungToolkit\Enums\{GaebCostingMethod, GaebCostingType};
 use ERechnungToolkit\Exceptions\MalformedXmlException;
-use ERechnungToolkit\Helper\Gaeb\GaebFormattedText;
+use ERechnungToolkit\Helper\Gaeb\{GaebFormattedText, GaebXml};
 use ERechnungToolkit\Helper\XmlLoader;
 use InvalidArgumentException;
 use SimpleXMLElement;
@@ -39,8 +39,9 @@ final class GaebCostingParser {
     private const MONEY_SCALE = 4;
 
     public function parse(string $xml): GaebCosting {
+        $xml = GaebXml::withoutPrefix($xml);
         try {
-            $root = simplexml_import_dom(XmlLoader::load($this->stripNamespaces($xml)));
+            $root = simplexml_import_dom(XmlLoader::load(GaebXml::withoutNamespaces($xml)));
         } catch (MalformedXmlException $e) {
             throw new InvalidArgumentException($e->getCode() === MalformedXmlException::DOCUMENT_TYPE
                 ? 'GAEB-Dokument mit DOCTYPE wird nicht verarbeitet.'
@@ -57,7 +58,8 @@ final class GaebCostingParser {
 
         $info = $this->findFirst($costing, 'ECInfo');
         $body = $this->findFirst($costing, 'ECBody');
-        $currency = CurrencyCode::tryFrom((string) $this->text($info, 'Cur')) ?? CurrencyCode::Euro;
+        $warnings = [];
+        $currency = GaebXml::currency($this->text($info, 'Cur'), preg_match('#<(?:UP|IT)\w*>#', $xml) === 1, $warnings);
 
         // Die Bauform steht nicht im Kopf: Sie zeigt sich am ersten Element.
         $full = !str_contains($xml, '<ElePart');
@@ -70,6 +72,7 @@ final class GaebCostingParser {
             method: GaebCostingMethod::tryFrom((string) $this->text($info, 'ECMethod')),
             date: $this->text($info, 'Date'),
             fullElementNumbers: $full,
+            warnings: $warnings,
         );
     }
 
@@ -162,10 +165,5 @@ final class GaebCostingParser {
         }
 
         return null;
-    }
-
-    /** Namensräume weg: Die Phase steht im Namensraum, nicht in den Elementen. */
-    private function stripNamespaces(string $xml): string {
-        return (string) preg_replace('#\sxmlns(:\w+)?="[^"]*"#', '', $xml);
     }
 }

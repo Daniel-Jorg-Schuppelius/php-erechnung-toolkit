@@ -110,6 +110,12 @@ well-formed XML with an unknown root element. Both extend `RuntimeException`;
 the same applies to the Order-X, UBL Order, Despatch Advice, BMEcat and
 openTRANS parsers.
 
+A document date is never made up: an invoice, order or despatch advice whose
+date is missing, empty or impossible is refused with a `RuntimeException`
+(`Missing or invalid …`). Everything else that cannot be read — an optional
+date, an amount, a price, a rate, a code — is left out or read as 0 and named in
+`getNotices()`, so a notice always tells what the document does not say itself.
+
 ## Unit Prices and Line Amounts
 
 The unit price (BT-146) keeps its own decimals, the line net amount (BT-131) is
@@ -236,9 +242,15 @@ $invoice = ERechnungDocumentBuilder::xrechnung('XR-2026-0818', $leitwegId)
   referenced documents, MINIMUM no invoicing period and BASIC WL no line period
   (`ERechnungProfile::supportsReferencedDocuments()`, `supportsInvoicingPeriod()`,
   `supportsLinePeriod()`); the CII output leaves them out there.
-- `ERechnungParser` reads all of it back. `new ERechnungParser(maxAttachmentBytes: …, maxAttachments: …)`
-  keeps attachments over the limits without content and reports them in `getNotices()`,
-  as it does for invalid Base64.
+- `ERechnungParser` reads all of it back. Attachments over the limits are kept
+  without content and reported in `getNotices()`, as is invalid Base64. The
+  limits are 15 MiB per file and 100 files (`DEFAULT_MAX_ATTACHMENT_BYTES`,
+  `DEFAULT_MAX_ATTACHMENTS`); set others with
+  `new ERechnungParser(maxAttachmentBytes: …, maxAttachments: …)`, `null` lifts a limit.
+- `getFilename()` of a parsed attachment is a plain file name: path parts and
+  control characters are removed with a notice. The link (BT-124) and the MIME
+  code are passed on as the document states them; a code outside the list of the
+  profile gets a notice. Check the link before opening it.
 - `DocumentRulesValidator` checks the data model before XML exists: BR-52,
   BR-CL-24, BR-DE-22 (ignoring case, as the rule text demands — the KoSIT
   validator compares exactly), missing MIME code or filename, path characters,
@@ -426,6 +438,111 @@ UnitCode::fromText('Lump Sum'); // UnitCode::LUMP_SUM
   mapped to another code before.
 
 Upgrading from 0.22: requires `dschuppelius/php-common-toolkit` `^2.18`.
+
+## Foreign Invoices, Payment Details and GAEB Totals (since 0.27.0)
+
+```php
+use ERechnungToolkit\Entities\Party;
+use ERechnungToolkit\Parsers\ERechnungParser;
+
+$invoice = $builder->withPayee(new Party('Factoring Bank AG', iban: 'DE89370400440532013000'))->build(); // BG-10
+
+$parser = new ERechnungParser();
+$document = $parser->parse($xml);
+
+$document->getInvoiceTypeCode();             // '389' - the code as read
+$document->getInvoiceType()->isSelfBilled(); // true for 389 and 261
+$document->getPaymentInstructions();         // list<PaymentInstruction>: code, IBAN, BIC, account name (BG-16/17)
+$document->getDirectDebit();                 // ?DirectDebit: mandate, creditor id, debited IBAN (BG-19)
+$account = $document->getPayee()?->getIban() ?? $document->getSeller()->getIban();
+$parser->getNotices();                       // what could not be read
+```
+
+- **Invoice types:** a self-billed invoice (389) is an invoice: UBL root
+  `Invoice` with `InvoiceTypeCode` 389, `isCredit()` is `false`. `isCredit()`
+  follows the code list of the UBL credit note (81, 83, 261, 262, 296, 308, 381,
+  396, 420, 458, 532); those cases and the construction invoices 875, 876 and 877
+  are new. A type that does not fit the root element is reported.
+- **Payment means:** `PaymentMeansCode` knows 54 (credit card), 55 (debit card)
+  and 68 (online payment service); an unknown code is kept in the payment
+  instruction and reported.
+- **Reading amounts:** amounts and unit prices are taken from their decimal
+  text. An amount written `1.234,56` counts with a notice, `1,234` is not guessed;
+  a missing or unreadable mandatory amount or tax rate is 0 with a notice that
+  names the place. Order, Order-X, despatch, openTRANS and UGL parsers follow
+  the same rules for dates, prices and rates.
+- **Payee:** the bank account belongs to the payee (BG-10) where the document
+  names one, otherwise to the seller. Several accounts keep their own IBAN and
+  BIC.
+- **Complete round trip:** UBL and CII now also write payee, every payment
+  instruction, direct debit and rounding amount (BT-114), CII additionally tax
+  point date (BT-7), project (BT-11) and the accounting reference of a line
+  (BT-133). Profiles without these elements leave them out
+  (`ERechnungProfile::supportsPayment()`, `supportsFullModel()`).
+- **Text in XML:** every generator (UBL, CII, Order-X, openTRANS, IDS, GAEB)
+  escapes markup characters in every field and cleans out what XML 1.0 forbids —
+  control characters and invalid UTF-8 — instead of failing or losing the text
+  behind a `&`. In UGL a line break inside a field becomes a blank; it no longer
+  splits the record.
+- **HTML view:** `InvoiceHtmlGenerator` leads from the sum of the lines over
+  allowances, charges, tax, prepaid amount and rounding to the amount due, gives
+  the reason of a tax exemption and names the account of the payee.
+- **ZUGFeRD PDF:** `ZugferdPdfParser` takes `maxAttachmentBytes` and
+  `maxAttachments` as well; when the embedded invoice is refused,
+  `getNotices()` holds the reason.
+- **GAEB:** `GaebCalculator` leaves out alternatives and provisional items
+  without total and adds markup items; the takeoff names lines it cannot read
+  instead of counting them as 0; a missing or unknown currency is reported.
+  Details in [docs/GAEB](docs/GAEB/README.md).
+- **Quantity takeoff (REB-VB 23.003):** a reference to a line marked `Z` or `P`
+  takes over the subtotal or the sum of the item, not the result of that line. The
+  tangent corner (formula 10) leaves out the circle sector, and the means (31, 32)
+  run across lines up to the `=`. `GaebTakeoffLine::getSubtotalIndex()` carries
+  the subtotal index, which X31 and DA11 now keep.
+- **Calculations and references of the takeoff:** formulas 00 and 30 take `+`, `-`,
+  `*` and `/` between their values, products first. References reach later lines as
+  well; a chain of more than 19 of them, a circle and a forward reference to an
+  address given twice are reported. `skipped` also names values without a formula
+  number, more values than a formula takes, an empty field between the values and a
+  misplaced factor or mark. `GaebBoq::getWarnings()` counts DA11 lines without an
+  ordinal number.
+- **Writing a takeoff (X31, DA11):** a calculation with more values than one record
+  holds runs across several records of the same calculation. A value, factor, address
+  or mark that does not fit, and more values than the formula takes, throw a
+  `TakeoffRecordException` naming item, line and field; they used to be cut. Only
+  explanations are shortened, and the losses of `GaebWriter` say where.
+- **UGL:** a numeric field with anything but digits is still read as 0, but named
+  in `getNotices()` of `UglParser` and `UglInvoiceParser`.
+
+Upgrading from 0.26:
+
+- Documents of type 389 were written as UBL `CreditNote`, which the code list
+  refuses. They are still read, now as an invoice of type 389 with a notice.
+  Code that takes `isCredit()` for "self-billed" has to ask `isSelfBilled()`.
+- Parsers that answered a missing document date with today throw a
+  `RuntimeException`; `ZugferdPdfParser` returns `null`.
+- For an invoice with a payee read the account from `getPayee()` first, see above.
+- `documentTotal()`, `sectionTotal()` and `markupBase()` of a bill of quantities
+  with alternatives, provisional or markup items change.
+- Quantities from a takeoff can change, and with them the billed amounts. Compute
+  surveys that are not billed yet again and compare. Affected are:
+  - lines that refer to a subtotal or to a later line,
+  - formula 10, formula 20 with an operator (`c - a` gives the other leg), formula
+    30 with several operands, and means across several lines,
+  - formula 00 with `*` or `/`,
+  - formulas 21 and 22 with a thickness in the first field of the last line,
+  - a minus in the sign column without a factor: it now takes the line off,
+  - lines with unreadable, missing or surplus values, which are left out and named,
+  - lines behind a calculation that lacks its `=`.
+- Several means in a row without a closing `=` are reported under `skipped`, no
+  longer computed one by one.
+- `GaebWriter`, `GaebDaXmlGenerator`, `Da11Generator` and `GaebTakeoffRecord::render()`
+  refuse a line of the takeoff that does not fit its record. The exception extends
+  `InvalidArgumentException`. Compare surveys already written as X31 or DA11 if they
+  hold a sum, mean, polygon or free formula beyond one record, or a value of 1000 m
+  and more behind the first field.
+- `GaebTakeoffCalculator::document()` returns the `results` of the whole document
+  with every item, no longer those up to the item.
 
 ## ZUGFeRD/Factur-X PDF Generation
 

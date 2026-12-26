@@ -13,8 +13,10 @@ declare(strict_types=1);
 namespace ERechnungToolkit\Generators;
 
 use CommonToolkit\Entities\HTML\{Document as HtmlDocument, Element};
-use ERechnungToolkit\Entities\{Document, InvoiceLine, LeitwegId, PostalAddress, TaxSubtotal};
-use ERechnungToolkit\Enums\NoteSubjectCode;
+use CommonToolkit\Helper\Data\StringHelper;
+use CommonToolkit\ValueObjects\Money;
+use ERechnungToolkit\Entities\{AllowanceCharge, Document, InvoiceLine, LeitwegId, PostalAddress, TaxSubtotal};
+use ERechnungToolkit\Enums\{NoteSubjectCode, TaxCategory};
 use ERechnungToolkit\Helper\DecimalText;
 
 /**
@@ -405,18 +407,15 @@ CSS;
         }
         $netAmount = $line->getNetAmount()->format(false) . ' ' . $currency;
 
-        $itemName = $line->getItemName();
-
-        // Beschreibungszelle
-        $descCell = Element::create('td', $itemName);
-        if ($desc = $line->getItemDescription()) {
-            // Mit Beschreibung: Hauptelement mit Kind
-            $descCell = Element::withAttributes('td', []);
-            $descCell = $descCell->withChild(Element::create('span', $itemName));
-            $descCell = $descCell->withChild(
-                Element::create('small', $desc)->withStyle('display: block; color: #666;')
-            );
-        }
+        // Der Betrag enthält Rabatte und Zuschläge der Position; ohne sie passte er nicht zu Menge und Preis.
+        $details = array_filter([
+            $line->getItemDescription(),
+            ...array_map(
+                fn (AllowanceCharge $adjustment): string => $this->adjustmentLabel($adjustment) . ': ' . $this->signedAmount($adjustment) . " {$currency}",
+                $line->getAllowanceCharges()
+            ),
+        ], static fn (?string $detail): bool => $detail !== null && $detail !== '');
+        $descCell = $this->cellWithDetails($line->getItemName(), $details);
 
         return Element::withChildren('tr', [
             Element::create('td', "{$quantity} {$unit}")->withClass('qty'),
@@ -431,17 +430,20 @@ CSS;
      */
     private function createTotalsSection(Document $invoice): Element {
         $currency = $invoice->getCurrency()->value;
-        $netAmount = $invoice->getNetAmount()->format(false);
-        $grossAmount = $invoice->getGrossAmount()->format(false);
+        $totals = $invoice->getMonetaryTotal();
 
         $rows = [];
 
+        // Rabatte und Zuschläge auf Belegebene führen von der Positionssumme zur Zwischensumme
+        if ($totals !== null && $invoice->getAllowanceCharges() !== []) {
+            $rows[] = $this->createTotalRow('Summe der Positionen', $totals->getLineExtensionAmount()->format(false), $currency);
+            foreach ($invoice->getAllowanceCharges() as $adjustment) {
+                $rows[] = $this->createTotalRow($this->adjustmentLabel($adjustment), $this->signedAmount($adjustment), $currency);
+            }
+        }
+
         // Zwischensumme
-        $rows[] = Element::withChildren('tr', [
-            Element::create('td')->withClass('spacer'),
-            Element::create('td', 'Zwischensumme')->withClass('label'),
-            Element::create('td', "{$netAmount} {$currency}")->withClass('value'),
-        ]);
+        $rows[] = $this->createTotalRow('Zwischensumme', $invoice->getNetAmount()->format(false), $currency);
 
         // Steuern
         $taxTotal = $invoice->getTaxTotal();
@@ -450,36 +452,87 @@ CSS;
                 $rows[] = $this->createTaxRow($subtotal, $currency);
             }
         } else {
-            $taxAmount = $invoice->getTaxAmount()->format(false);
-            $rows[] = Element::withChildren('tr', [
-                Element::create('td')->withClass('spacer'),
-                Element::create('td', 'Mehrwertsteuer')->withClass('label'),
-                Element::create('td', "{$taxAmount} {$currency}")->withClass('value'),
-            ]);
+            $rows[] = $this->createTotalRow('Mehrwertsteuer', $invoice->getTaxAmount()->format(false), $currency);
         }
 
         // Gesamtbetrag
-        $rows[] = Element::withChildren('tr', [
-            Element::create('td')->withClass('spacer'),
-            Element::create('td', 'Gesamtbetrag')->withClass('label'),
-            Element::create('td', "{$grossAmount} {$currency}")->withClass('value'),
-        ])->withClass('total');
+        $rows[] = $this->createTotalRow('Gesamtbetrag', $invoice->getGrossAmount()->format(false), $currency)->withClass('total');
+
+        // Vorauszahlung und Rundung führen vom Gesamtbetrag zum Zahlbetrag
+        $settlement = $totals === null ? [] : array_filter([
+            'Bereits gezahlt' => $totals->getPrepaidAmount()->negated(),
+            'Rundung' => $totals->getPayableRoundingAmount(),
+        ], static fn (Money $amount): bool => !$amount->isZero());
+        foreach ($settlement as $label => $amount) {
+            $rows[] = $this->createTotalRow($label, $amount->format(false), $currency);
+        }
+        if ($totals !== null && ($settlement !== [] || !$totals->getPayableAmount()->equals($totals->getTaxInclusiveAmount()))) {
+            $rows[] = $this->createTotalRow('Zahlbetrag', $totals->getPayableAmount()->format(false), $currency)->withClass('total');
+        }
 
         $table = Element::withChildren('table', $rows)->withClass('totals-table');
         return Element::withChildren('div', [$table])->withClass('totals-section');
     }
 
     /**
-     * Erstellt eine Steuerzeile.
+     * Erstellt eine Zeile des Summenbereichs.
+     *
+     * @param list<string> $details kleine Zeilen unter der Bezeichnung
      */
-    private function createTaxRow(TaxSubtotal $subtotal, string $currency): Element {
-        $percent = DecimalText::german($subtotal->getPercent());
-        $taxAmount = $subtotal->getTaxAmount()->format(false);
-
+    private function createTotalRow(string $label, string $amount, string $currency, array $details = []): Element {
         return Element::withChildren('tr', [
             Element::create('td')->withClass('spacer'),
-            Element::create('td', "Mehrwertsteuer ({$percent}%)")->withClass('label'),
-            Element::create('td', "{$taxAmount} {$currency}")->withClass('value'),
+            $this->cellWithDetails($label, $details)->withClass('label'),
+            Element::create('td', "{$amount} {$currency}")->withClass('value'),
+        ]);
+    }
+
+    /**
+     * Erstellt eine Steuerzeile. Wo keine Steuer anfällt, steht der Grund dabei
+     * (BT-120), ohne Text die Steuerkategorie.
+     */
+    private function createTaxRow(TaxSubtotal $subtotal, string $currency): Element {
+        $category = TaxCategory::tryFrom($subtotal->getCategoryCode());
+        $reason = StringHelper::trimToNull($subtotal->getExemptionReason())
+            ?? ($category?->requiresExemptionReason() === true ? $category->label() : null);
+
+        return $this->createTotalRow(
+            'Mehrwertsteuer (' . DecimalText::german($subtotal->getPercent()) . '%)',
+            $subtotal->getTaxAmount()->format(false),
+            $currency,
+            $reason !== null ? [$reason] : []
+        );
+    }
+
+    /** Bezeichnung eines Rabatts oder Zuschlags samt Prozentsatz. */
+    private function adjustmentLabel(AllowanceCharge $adjustment): string {
+        $label = StringHelper::trimToNull($adjustment->getReason())
+            ?? $adjustment->getReasonCode()?->label()
+            ?? ($adjustment->isCharge() ? 'Zuschlag' : 'Rabatt');
+
+        return $adjustment->getPercentage() !== null ? $label . ' (' . DecimalText::german($adjustment->getPercentage()) . ' %)' : $label;
+    }
+
+    private function signedAmount(AllowanceCharge $adjustment): string {
+        return ($adjustment->isCharge() ? $adjustment->getAmount() : $adjustment->getAmount()->negated())->format(false);
+    }
+
+    /**
+     * Zelle mit kleinen Zeilen unter dem Haupttext.
+     *
+     * @param array<string> $details
+     */
+    private function cellWithDetails(string $text, array $details): Element {
+        if ($details === []) {
+            return Element::create('td', $text);
+        }
+
+        return Element::withChildren('td', [
+            Element::create('span', $text),
+            ...array_map(
+                static fn (string $detail): Element => Element::create('small', $detail)->withStyle('display: block; color: #666;'),
+                array_values($details)
+            ),
         ]);
     }
 
@@ -545,21 +598,22 @@ CSS;
     }
 
     /**
-     * Erstellt den Zahlungsbereich.
+     * Erstellt den Zahlungsbereich. Weicht der Zahlungsempfänger vom Verkäufer
+     * ab, gehört das Konto ihm.
      */
     private function createPaymentSection(Document $invoice): ?Element {
-        $seller = $invoice->getSeller();
-        if (!$seller->hasBankingInfo()) {
+        $payee = $invoice->getPayee()?->hasBankingInfo() === true ? $invoice->getPayee() : $invoice->getSeller();
+        if (!$payee->hasBankingInfo()) {
             return null;
         }
 
         // Leere BIC und Bank entfallen, statt als "BIC: ()" zu erscheinen
-        $text = "{$seller->getName()}, IBAN: {$seller->getIban()}";
-        $bic = trim((string) $seller->getBic());
+        $text = "{$payee->getName()}, IBAN: {$payee->getIban()}";
+        $bic = trim((string) $payee->getBic());
         if ($bic !== '') {
             $text .= ", BIC: {$bic}";
         }
-        $bankName = trim((string) $seller->getBankName());
+        $bankName = trim((string) $payee->getBankName());
         if ($bankName !== '') {
             $text .= " ({$bankName})";
         }

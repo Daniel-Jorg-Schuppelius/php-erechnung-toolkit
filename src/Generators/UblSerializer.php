@@ -17,7 +17,7 @@ use DOMDocument;
 use DOMElement;
 use ERechnungToolkit\Entities\{AllowanceCharge, Party, PostalAddress};
 use ERechnungToolkit\Enums\TaxCategory;
-use ERechnungToolkit\Helper\DecimalText;
+use ERechnungToolkit\Helper\{DecimalText, XmlText};
 
 /**
  * Shared UBL building blocks for invoice and order documents.
@@ -34,7 +34,10 @@ use ERechnungToolkit\Helper\DecimalText;
  */
 final class UblSerializer {
     public const CAC_NS = 'urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2';
+    /** Schema, unter dem UBL die Gläubiger-ID (BT-90) als Parteikennung führt. */
     public const CBC_NS = 'urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2';
+
+    private const CREDITOR_SCHEME = 'SEPA';
 
     /**
      * Creates a cbc:/cac: element with the correct namespace and appends it.
@@ -45,7 +48,7 @@ final class UblSerializer {
             'cac' => self::CAC_NS,
             default => self::CBC_NS,
         };
-        $elem = $dom->createElementNS($ns, $name, htmlspecialchars($value, ENT_XML1, 'UTF-8'));
+        $elem = $dom->createElementNS($ns, $name, XmlText::escape($value));
         $parent->appendChild($elem);
         return $elem;
     }
@@ -55,8 +58,10 @@ final class UblSerializer {
      *
      * The caller appends it under the document-type specific wrapper
      * (cac:AccountingSupplierParty, cac:BuyerCustomerParty, ...).
+     *
+     * @param string|null $creditorId SEPA creditor identifier (BT-90); UBL carries it as a second party identification
      */
-    public function party(DOMDocument $dom, Party $party): DOMElement {
+    public function party(DOMDocument $dom, Party $party, ?string $creditorId = null): DOMElement {
         $partyElem = $dom->createElementNS(self::CAC_NS, 'cac:Party');
 
         // EndpointID
@@ -67,12 +72,10 @@ final class UblSerializer {
 
         // PartyIdentification
         if ($party->getLegalEntityId() !== null) {
-            $partyIdent = $dom->createElementNS(self::CAC_NS, 'cac:PartyIdentification');
-            $idElem = $this->element($dom, $partyIdent, 'cbc:ID', $party->getLegalEntityId());
-            if ($party->getLegalEntityScheme() !== null) {
-                $idElem->setAttribute('schemeID', $party->getLegalEntityScheme());
-            }
-            $partyElem->appendChild($partyIdent);
+            $partyElem->appendChild($this->partyIdentification($dom, $party->getLegalEntityId(), $party->getLegalEntityScheme()));
+        }
+        if ($creditorId !== null) {
+            $partyElem->appendChild($this->partyIdentification($dom, $creditorId, self::CREDITOR_SCHEME));
         }
 
         // PartyName
@@ -134,6 +137,46 @@ final class UblSerializer {
         }
 
         return $partyElem;
+    }
+
+    /**
+     * Builds a cac:PayeeParty (BG-10): EN 16931 knows only name (BT-59),
+     * identifier (BT-60) and legal registration (BT-61) of the payee.
+     */
+    public function payeeParty(DOMDocument $dom, Party $payee, ?string $creditorId = null): DOMElement {
+        $elem = $dom->createElementNS(self::CAC_NS, 'cac:PayeeParty');
+
+        if ($payee->getLegalEntityId() !== null) {
+            $elem->appendChild($this->partyIdentification($dom, $payee->getLegalEntityId(), $payee->getLegalEntityScheme()));
+        }
+        if ($creditorId !== null) {
+            $elem->appendChild($this->partyIdentification($dom, $creditorId, self::CREDITOR_SCHEME));
+        }
+
+        $partyName = $dom->createElementNS(self::CAC_NS, 'cac:PartyName');
+        $this->element($dom, $partyName, 'cbc:Name', $payee->getName());
+        $elem->appendChild($partyName);
+
+        if ($payee->getLegalRegistrationId() !== null) {
+            $legalEntity = $dom->createElementNS(self::CAC_NS, 'cac:PartyLegalEntity');
+            $companyId = $this->element($dom, $legalEntity, 'cbc:CompanyID', $payee->getLegalRegistrationId());
+            if ($payee->getLegalRegistrationScheme() !== null) {
+                $companyId->setAttribute('schemeID', $payee->getLegalRegistrationScheme());
+            }
+            $elem->appendChild($legalEntity);
+        }
+
+        return $elem;
+    }
+
+    private function partyIdentification(DOMDocument $dom, string $id, ?string $scheme): DOMElement {
+        $identification = $dom->createElementNS(self::CAC_NS, 'cac:PartyIdentification');
+        $elem = $this->element($dom, $identification, 'cbc:ID', $id);
+        if ($scheme !== null) {
+            $elem->setAttribute('schemeID', $scheme);
+        }
+
+        return $identification;
     }
 
     /**

@@ -26,7 +26,8 @@ use InvalidArgumentException;
  * treading on each other.
  *
  * The decimal separator is the comma, as in the files; a point is accepted too,
- * because writers differ.
+ * because writers differ. A number carries only one of them: whether a second
+ * one separates thousands is not for the reader to guess.
  */
 final class GaebExpression {
     /** @throws InvalidArgumentException when the expression cannot be read */
@@ -41,6 +42,9 @@ final class GaebExpression {
 
         if ($position < strlen($input)) {
             throw new InvalidArgumentException("Unerwartetes Zeichen an Stelle {$position}.");
+        }
+        if (!is_finite($value)) {
+            throw new InvalidArgumentException('Kein endliches Ergebnis.');
         }
 
         return $value;
@@ -87,16 +91,28 @@ final class GaebExpression {
         return $value;
     }
 
+    /** The sign binds weaker than the power: -2^2 is -(2^2). */
     private function power(string $input, int &$position): float {
-        $value = $this->term($input, $position);
-
-        if ($position < strlen($input) && $input[$position] === '^') {
+        $sign = $input[$position] ?? '';
+        if ($sign === '-' || $sign === '+') {
             $position++;
+            $value = $this->power($input, $position);
 
-            return $value ** $this->power($input, $position);
+            return $sign === '-' ? -$value : $value;
         }
 
-        return $value;
+        $value = $this->term($input, $position);
+        if (($input[$position] ?? '') !== '^') {
+            return $value;
+        }
+
+        $position++;
+        $exponent = $this->power($input, $position);
+        if ($value === 0.0 && $exponent < 0) {
+            throw new InvalidArgumentException('Division durch null.');
+        }
+
+        return $value ** $exponent;
     }
 
     private function term(string $input, int &$position): float {
@@ -104,20 +120,7 @@ final class GaebExpression {
             throw new InvalidArgumentException('Ausdruck endet unerwartet.');
         }
 
-        $char = $input[$position];
-
-        if ($char === '-') {
-            $position++;
-
-            return -$this->term($input, $position);
-        }
-        if ($char === '+') {
-            $position++;
-
-            return $this->term($input, $position);
-        }
-
-        if ($char === '(') {
+        if ($input[$position] === '(') {
             $position++;
             $value = $this->sum($input, $position);
             if ($position >= strlen($input) || $input[$position] !== ')') {
@@ -138,11 +141,14 @@ final class GaebExpression {
             $position++;
         }
 
-        $raw = substr($input, $start, $position - $start);
-        if ($raw === '') {
+        $raw = str_replace(',', '.', substr($input, $start, $position - $start));
+        if ($raw === '' || $raw === '.') {
             throw new InvalidArgumentException("Zahl erwartet an Stelle {$start}.");
         }
+        if (substr_count($raw, '.') > 1) {
+            throw new InvalidArgumentException("Zahl mit mehr als einem Dezimaltrenner an Stelle {$start}.");
+        }
 
-        return (float) str_replace(',', '.', $raw);
+        return (float) $raw;
     }
 }

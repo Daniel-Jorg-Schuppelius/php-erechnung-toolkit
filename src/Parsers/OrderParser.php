@@ -15,17 +15,15 @@ namespace ERechnungToolkit\Parsers;
 use CommonToolkit\Enums\CurrencyCode;
 use CommonToolkit\Helper\FileSystem\File;
 use CommonToolkit\ValueObjects\Money;
-use DateTimeImmutable;
 use DOMDocument;
 use DOMElement;
 use DOMNode;
 use DOMXPath;
 use ERechnungToolkit\Entities\{Order, OrderLine, Party, PostalAddress};
 use ERechnungToolkit\Enums\{OrderProfile, UnitCode};
-use ERechnungToolkit\Helper\{DecimalText, LineAmountCalculator};
+use ERechnungToolkit\Helper\DecimalText;
 use ERechnungToolkit\Traits\{CodeReadingTrait, ForeignXmlTrait};
 use ERRORToolkit\Traits\ErrorLog;
-use Exception;
 use InvalidArgumentException;
 use RuntimeException;
 
@@ -86,7 +84,7 @@ final class OrderParser {
         $root = '/ubl:Order';
 
         $id = $this->getValue("{$root}/cbc:ID") ?? '';
-        $issueDate = new DateTimeImmutable($this->getValue("{$root}/cbc:IssueDate") ?? 'now');
+        $issueDate = $this->readRequiredDate($this->getValue("{$root}/cbc:IssueDate"), 'cbc:IssueDate');
 
         $currency = $this->readCurrency($this->getValue("{$root}/cbc:DocumentCurrencyCode"), 'cbc:DocumentCurrencyCode');
 
@@ -108,8 +106,8 @@ final class OrderParser {
             salesOrderId: $this->getValue("{$root}/cbc:SalesOrderID"),
             contractReference: $this->getValue("{$root}/cac:Contract/cbc:ID"),
             originatorDocumentReference: $this->getValue("{$root}/cac:OriginatorDocumentReference/cbc:ID"),
-            requestedDeliveryStartDate: $this->getDate("{$root}/cac:Delivery/cac:RequestedDeliveryPeriod/cbc:StartDate"),
-            requestedDeliveryEndDate: $this->getDate("{$root}/cac:Delivery/cac:RequestedDeliveryPeriod/cbc:EndDate")
+            requestedDeliveryStartDate: $this->readDate($this->getValue("{$root}/cac:Delivery/cac:RequestedDeliveryPeriod/cbc:StartDate"), 'cbc:StartDate'),
+            requestedDeliveryEndDate: $this->readDate($this->getValue("{$root}/cac:Delivery/cac:RequestedDeliveryPeriod/cbc:EndDate"), 'cbc:EndDate')
         );
 
         foreach ($this->xpath->query("{$root}/cbc:Note") ?: [] as $noteNode) {
@@ -188,8 +186,9 @@ final class OrderParser {
         $quantity = $this->readQuantity($this->getNodeValue($node, 'cbc:Quantity'), $id);
         $unitCode = $qtyNode instanceof DOMElement ? $this->readUnitCode($qtyNode->getAttribute('unitCode'), $id) : UnitCode::PIECE;
 
-        $netAmount = Money::ofNullable($this->getNodeValue($node, 'cbc:LineExtensionAmount'), $currency) ?? Money::zero($currency);
-        $unitPrice = LineAmountCalculator::unitPriceOrNull($this->getNodeValue($node, 'cac:Price/cbc:PriceAmount'), $currency) ?? Money::zero($currency);
+        // Eine Bestellung darf ohne Preise kommen; gemeldet wird nur, was nicht lesbar ist.
+        $netAmount = $this->readAmountOrNull($this->getNodeValue($node, 'cbc:LineExtensionAmount'), $currency, "Position {$id}: cbc:LineExtensionAmount") ?? Money::zero($currency);
+        $unitPrice = $this->readUnitPriceOrNull($this->getNodeValue($node, 'cac:Price/cbc:PriceAmount'), $currency, "Position {$id}: cbc:PriceAmount") ?? Money::zero($currency);
 
         $itemName = $this->getNodeValue($node, 'cac:Item/cbc:Name') ?? '';
         $itemDescription = $this->getNodeValue($node, 'cac:Item/cbc:Description');
@@ -197,7 +196,7 @@ final class OrderParser {
         $buyersItemId = $this->getNodeValue($node, 'cac:Item/cac:BuyersItemIdentification/cbc:ID');
 
         $taxCategoryCode = $this->getNodeValue($node, 'cac:Item/cac:ClassifiedTaxCategory/cbc:ID');
-        $taxPercentValue = $this->getNodeValue($node, 'cac:Item/cac:ClassifiedTaxCategory/cbc:Percent');
+        $taxPercent = $this->readPercentOrNull($this->getNodeValue($node, 'cac:Item/cac:ClassifiedTaxCategory/cbc:Percent'), "Position {$id}: Steuersatz");
 
         return new OrderLine(
             id: $id,
@@ -210,7 +209,7 @@ final class OrderParser {
             sellersItemId: $sellersItemId,
             buyersItemId: $buyersItemId,
             taxCategory: (string) $taxCategoryCode !== '' ? $this->readTaxCategory((string) $taxCategoryCode, "Position {$id}") : null,
-            taxPercent: $taxPercentValue !== null ? (float) $taxPercentValue : null,
+            taxPercent: $taxPercent,
             note: $this->getNodeValue($node, 'cbc:Note'),
             baseQuantity: DecimalText::parseBaseQuantity($this->getNodeValue($node, 'cac:Price/cbc:BaseQuantity'))
         );
@@ -223,18 +222,6 @@ final class OrderParser {
         }
         $node = $nodes->item(0);
         return $node instanceof DOMNode ? trim($node->textContent) : null;
-    }
-
-    private function getDate(string $xpath): ?DateTimeImmutable {
-        $value = $this->getValue($xpath);
-        if ($value === null) {
-            return null;
-        }
-        try {
-            return new DateTimeImmutable($value);
-        } catch (Exception) {
-            return null;
-        }
     }
 
     private function getNodeValue(DOMElement $node, string $xpath): ?string {

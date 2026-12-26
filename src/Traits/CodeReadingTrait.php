@@ -13,13 +13,17 @@ declare(strict_types=1);
 namespace ERechnungToolkit\Traits;
 
 use CommonToolkit\Enums\CurrencyCode;
+use CommonToolkit\Helper\Data\{DateHelper, NumberHelper};
+use CommonToolkit\ValueObjects\Money;
+use DateTimeImmutable;
 use ERechnungToolkit\Enums\{TaxCategory, UnitCode};
 use ERechnungToolkit\Exceptions\UnsupportedCodeException;
-use ERechnungToolkit\Helper\DecimalText;
+use ERechnungToolkit\Helper\{DecimalText, LineAmountCalculator};
+use RuntimeException;
 
 /**
- * Codes und Mengen der Leser: Unbekanntes wird durchgereicht und vermerkt oder
- * abgelehnt, nie durch einen Vorgabewert ersetzt, ohne dass es auffällt.
+ * Codes, Mengen, Beträge und Daten der Leser: Unbekanntes wird durchgereicht und
+ * vermerkt oder abgelehnt, nie durch einen Vorgabewert ersetzt, ohne dass es auffällt.
  */
 trait CodeReadingTrait {
     /** @var list<string> */
@@ -90,6 +94,21 @@ trait CodeReadingTrait {
         return $quantity ?? 0.0;
     }
 
+    /**
+     * Zahlenfeld eines Festformats ohne Dezimalzeichen; leer heißt 0. Steht dort etwas
+     * anderes als Ziffern, ist das Ergebnis null, und der Hinweis nennt das Feld.
+     */
+    private function readDigits(string $text, string $place, string $field, bool $required = true): ?int {
+        $digits = trim($text);
+        if ($digits !== '' && !ctype_digit($digits)) {
+            $this->notices[] = "{$place}: {$field} ist keine Zahl, " . ($required ? 'als 0 gelesen.' : 'nicht übernommen.');
+
+            return null;
+        }
+
+        return (int) $digits;
+    }
+
     /** Steuerkategorie (BT-151, BT-118, BT-95, BT-102): ein unbekannter Code bleibt erhalten. */
     private function readTaxCategory(string $text, string $place): TaxCategory|string {
         $code = strtoupper(trim($text));
@@ -99,5 +118,112 @@ trait CodeReadingTrait {
         }
 
         return $known ?? $code;
+    }
+
+    /**
+     * Steuersatz (BT-152, BT-119, BT-96, BT-103); 0 mit Hinweis, wenn er fehlt oder
+     * dort keine Zahl steht. „Nicht steuerbar“ hat keinen Satz (BR-O-05).
+     */
+    private function readTaxPercent(?string $text, ?string $categoryCode, string $place): float {
+        $percent = DecimalText::parse($text);
+        if ($percent === null && (trim((string) $text) !== '' || TaxCategory::codeHasRate(strtoupper(trim((string) $categoryCode))))) {
+            $this->notices[] = "{$place}: Steuersatz " . (trim((string) $text) === '' ? 'fehlt' : 'ist keine Zahl') . ', als 0 gelesen.';
+        }
+
+        return $percent ?? 0.0;
+    }
+
+    /** Prozentsatz eines Rabatts oder Zuschlags; null, wenn er fehlt oder unlesbar ist. */
+    private function readPercentOrNull(?string $text, string $place): ?float {
+        $percent = DecimalText::parse($text);
+        if ($percent === null && trim((string) $text) !== '') {
+            $this->notices[] = "{$place}: Prozentsatz ist keine Zahl, nicht übernommen.";
+        }
+
+        return $percent;
+    }
+
+    /** Pflichtbetrag; 0 mit Hinweis, wenn er fehlt oder unlesbar ist. */
+    private function readAmount(?string $text, CurrencyCode $currency, string $place): Money {
+        return $this->readAmountOrNull($text, $currency, $place, true) ?? Money::zero($currency);
+    }
+
+    /** Betrag; null, wenn er fehlt oder unlesbar ist. */
+    private function readAmountOrNull(?string $text, CurrencyCode $currency, string $place, bool $required = false): ?Money {
+        return Money::ofNullable($this->decimalText($text, $place, $required), $currency);
+    }
+
+    /** Einzelpreis (BT-146) mit den Stellen der Quelle; 0 mit Hinweis, wenn er fehlt oder unlesbar ist. */
+    private function readUnitPrice(?string $text, CurrencyCode $currency, string $place): Money {
+        return $this->readUnitPriceOrNull($text, $currency, $place, true) ?? Money::zero($currency);
+    }
+
+    /** Einzelpreis mit den Stellen der Quelle; null, wenn er fehlt oder unlesbar ist. */
+    private function readUnitPriceOrNull(?string $text, CurrencyCode $currency, string $place, bool $required = false): ?Money {
+        return LineAmountCalculator::unitPriceOrNull($this->decimalText($text, $place, $required), $currency);
+    }
+
+    /**
+     * Dezimaltext nach xsd:decimal. Eine eindeutige andere Schreibweise zählt mit
+     * Hinweis; „1,234“ wird nicht geraten, es kann 1,234 oder 1234 heißen.
+     */
+    private function decimalText(?string $text, string $place, bool $required): ?string {
+        $text = trim((string) $text);
+        if (preg_match('/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/', $text) === 1) {
+            return $text;
+        }
+
+        $value = preg_match('/^[+-]?\d{1,3},\d{3}$/', $text) === 1 ? null : NumberHelper::normalizeDecimalStringOrNull($text);
+        if ($value !== null) {
+            $this->notices[] = "{$place}: Betrag steht nicht in der Schreibweise mit Dezimalpunkt, umgerechnet übernommen.";
+        } elseif ($text !== '' || $required) {
+            $this->notices[] = "{$place}: Betrag " . ($text === '' ? 'fehlt' : 'ist nicht lesbar') . ($required ? ', als 0 gelesen.' : ', nicht übernommen.');
+        }
+
+        return $value;
+    }
+
+    /**
+     * Pflichtdatum eines Belegs. Leer, unmöglich oder unlesbar heißt: Es fehlt.
+     * Heute einzusetzen, machte daraus ein falsches, aber glaubhaftes Datum.
+     *
+     * @throws RuntimeException wenn kein Datum da ist
+     */
+    private function readRequiredDate(?string $text, string $field): DateTimeImmutable {
+        return $this->dateFromText($text) ?? $this->logErrorAndThrow(RuntimeException::class, "Missing or invalid {$field}");
+    }
+
+    /** Optionales Datum; null mit Hinweis, wenn dort kein Datum steht. */
+    private function readDate(?string $text, string $field): ?DateTimeImmutable {
+        $date = $this->dateFromText($text);
+        if ($date === null && trim((string) $text) !== '') {
+            $this->notices[] = "{$field}: Datum ist nicht lesbar, nicht übernommen.";
+        }
+
+        return $date;
+    }
+
+    /**
+     * Kalendertag aus xsd:date, aus CCYYMMDD (UNTDID 2379, Format 102) oder aus
+     * TT.MM.JJJJ. Uhrzeit und Zeitzone dahinter verschieben den Tag nicht.
+     */
+    private function dateFromText(?string $text): ?DateTimeImmutable {
+        $day = (string) preg_replace(
+            ['/^(\d{4}-\d{2}-\d{2})(?:T\d{2}:\d{2}[\d:.]*)?(?:Z|[+-]\d{2}:\d{2})?$/', '/^(\d{8})\d{4}(?:\d{2})?$/'],
+            '$1',
+            trim((string) $text)
+        );
+        // Das Format legt die Schreibweise fest: `Y` nähme sonst auch ein zweistelliges Jahr.
+        $format = match (1) {
+            preg_match('/^\d{4}-\d{2}-\d{2}$/', $day) => '!Y-m-d',
+            preg_match('/^\d{8}$/', $day) => '!Ymd',
+            preg_match('/^\d{2}\.\d{2}\.\d{4}$/', $day) => '!d.m.Y',
+            default => null,
+        };
+        if ($format === null || !DateHelper::isValidDate($day, [$format])) {
+            return null;
+        }
+
+        return DateTimeImmutable::createFromFormat($format, $day) ?: null;
     }
 }

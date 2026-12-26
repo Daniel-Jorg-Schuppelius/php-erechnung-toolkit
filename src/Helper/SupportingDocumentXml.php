@@ -114,15 +114,15 @@ final class SupportingDocumentXml {
         // createElementNS() liest den Wert als Markup; escapen wie UblSerializer::element().
         return $value === null
             ? $document->createElementNS($namespace, $name)
-            : $document->createElementNS($namespace, $name, htmlspecialchars($value, ENT_XML1, 'UTF-8'));
+            : $document->createElementNS($namespace, $name, XmlText::escape($value));
     }
 
     private static function setBinaryAttributes(DOMElement $binary, SupportingDocument $document): void {
         if ($document->getMimeCode() !== null) {
-            $binary->setAttribute('mimeCode', $document->getMimeCode());
+            $binary->setAttribute('mimeCode', XmlText::clean($document->getMimeCode()));
         }
         if ($document->getFilename() !== null) {
-            $binary->setAttribute('filename', $document->getFilename());
+            $binary->setAttribute('filename', XmlText::clean($document->getFilename()));
         }
     }
 }

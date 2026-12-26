@@ -12,17 +12,20 @@ declare(strict_types=1);
 
 namespace Tests\Parsers;
 
+use ERechnungToolkit\Generators\ERechnungGenerator;
 use ERechnungToolkit\Parsers\ZugferdPdfParser;
 use ERRORToolkit\Factories\ConsoleLoggerFactory;
 use ERRORToolkit\LoggerRegistry;
 use Psr\Log\AbstractLogger;
 use Stringable;
-use Tests\Contracts\BaseTestCase;
+use Tests\Contracts\{BaseTestCase, XRechnungDocuments};
 
 /**
  * Tests for ZUGFeRD PDF Parser.
  */
 class ZugferdPdfParserTest extends BaseTestCase {
+    use XRechnungDocuments;
+
     private ZugferdPdfParser $parser;
 
     protected function setUp(): void {
@@ -147,6 +150,27 @@ class ZugferdPdfParserTest extends BaseTestCase {
 
         $this->assertNull($this->parser->parseString(''));
         $this->assertSame([], $this->parser->getNotices());
+    }
+
+    public function test_missing_invoice_date_is_named_as_the_reason(): void {
+        $xml = (string) preg_replace('~(<udt:DateTimeString format="102">)\d{8}<~', '${1}20261340<', $this->getSampleCiiXml(), 1, $replaced);
+        $this->assertSame(1, $replaced);
+
+        $this->assertNull($this->parser->parseXml($xml));
+        $this->assertSame(['Missing or invalid ram:IssueDateTime'], $this->parser->getNotices());
+    }
+
+    public function test_attachment_limits_reach_the_reader(): void {
+        $xml = (new ERechnungGenerator)->generateCii($this->supportingDocumentXRechnung());
+
+        $parser = new ZugferdPdfParser(maxAttachmentBytes: 40);
+        $this->assertNull($parser->parseXml($xml)?->getSupportingDocuments()[0]->getContent());
+        $this->assertCount(2, $parser->getNotices());
+
+        $parser = new ZugferdPdfParser(maxAttachments: 1);
+        $documents = $parser->parseXml($xml)?->getSupportingDocuments() ?? [];
+        $this->assertNotNull($documents[0]->getContent());
+        $this->assertNull($documents[1]->getContent());
     }
 
     public function test_string_entry_points_reject_empty_content(): void {

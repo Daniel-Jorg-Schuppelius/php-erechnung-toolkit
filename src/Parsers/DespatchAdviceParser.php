@@ -13,7 +13,6 @@ declare(strict_types=1);
 namespace ERechnungToolkit\Parsers;
 
 use CommonToolkit\Helper\FileSystem\File;
-use DateTimeImmutable;
 use DOMDocument;
 use DOMElement;
 use DOMNode;
@@ -22,7 +21,6 @@ use ERechnungToolkit\Entities\{DespatchAdvice, DespatchLine, Party, PostalAddres
 use ERechnungToolkit\Enums\UnitCode;
 use ERechnungToolkit\Traits\{CodeReadingTrait, ForeignXmlTrait};
 use ERRORToolkit\Traits\ErrorLog;
-use Exception;
 use InvalidArgumentException;
 use RuntimeException;
 
@@ -82,7 +80,7 @@ final class DespatchAdviceParser {
         $root = '/ubl:DespatchAdvice';
 
         $id = $this->getValue("{$root}/cbc:ID") ?? '';
-        $issueDate = new DateTimeImmutable($this->getValue("{$root}/cbc:IssueDate") ?? 'today');
+        $issueDate = $this->readRequiredDate($this->getValue("{$root}/cbc:IssueDate"), 'cbc:IssueDate');
 
         $supplier = $this->parseParty("{$root}/cac:DespatchSupplierParty/cac:Party");
         $customer = $this->parseParty("{$root}/cac:DeliveryCustomerParty/cac:Party");
@@ -95,7 +93,7 @@ final class DespatchAdviceParser {
             orderReference: $this->getValue("{$root}/cac:OrderReference/cbc:ID"),
             salesOrderId: $this->getValue("{$root}/cac:OrderReference/cbc:SalesOrderID"),
             shipmentId: $this->getValue("{$root}/cac:Shipment/cbc:ID") ?? '1',
-            actualDeliveryDate: $this->getDate("{$root}/cac:Shipment/cac:Delivery/cbc:ActualDeliveryDate"),
+            actualDeliveryDate: $this->readDate($this->getValue("{$root}/cac:Shipment/cac:Delivery/cbc:ActualDeliveryDate"), 'cbc:ActualDeliveryDate'),
             deliveryAddress: $this->parseAddress("{$root}/cac:Shipment/cac:Delivery/cac:DeliveryLocation/cac:Address")
         );
 
@@ -189,18 +187,6 @@ final class DespatchAdviceParser {
         }
         $node = $nodes->item(0);
         return $node instanceof DOMNode ? trim($node->textContent) : null;
-    }
-
-    private function getDate(string $xpath): ?DateTimeImmutable {
-        $value = $this->getValue($xpath);
-        if ($value === null) {
-            return null;
-        }
-        try {
-            return new DateTimeImmutable($value);
-        } catch (Exception) {
-            return null;
-        }
     }
 
     private function getNodeValue(DOMElement $node, string $xpath): ?string {

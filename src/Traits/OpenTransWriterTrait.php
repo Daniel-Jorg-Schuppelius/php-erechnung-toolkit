@@ -17,7 +17,7 @@ use DateTimeImmutable;
 use DOMDocument;
 use DOMElement;
 use ERechnungToolkit\Entities\Party;
-use ERechnungToolkit\Helper\DecimalText;
+use ERechnungToolkit\Helper\{DecimalText, XmlText};
 
 /**
  * Shared building blocks of the openTRANS 2.1 generators (ORDER,
@@ -52,9 +52,7 @@ trait OpenTransWriterTrait {
     private function party(Party $party, string $role): DOMElement {
         $node = $this->ot('PARTY');
 
-        $partyId = $this->dom->createElementNS(self::BMECAT_NS, 'bmecat:PARTY_ID', $this->partyId($party));
-        $partyId->setAttribute('type', $role . '_specific');
-        $node->appendChild($partyId);
+        $this->bmecatText($node, 'PARTY_ID', $this->partyId($party))->setAttribute('type', $role . '_specific');
 
         $this->otText($node, 'PARTY_ROLE', $role);
 
@@ -106,13 +104,8 @@ trait OpenTransWriterTrait {
     private function partiesReference(Party $buyer, Party $supplier): DOMElement {
         $ref = $this->ot('ORDER_PARTIES_REFERENCE');
 
-        $buyerRef = $this->dom->createElementNS(self::BMECAT_NS, 'bmecat:BUYER_IDREF', $this->partyId($buyer));
-        $buyerRef->setAttribute('type', 'buyer_specific');
-        $ref->appendChild($buyerRef);
-
-        $supplierRef = $this->dom->createElementNS(self::BMECAT_NS, 'bmecat:SUPPLIER_IDREF', $this->partyId($supplier));
-        $supplierRef->setAttribute('type', 'supplier_specific');
-        $ref->appendChild($supplierRef);
+        $this->bmecatText($ref, 'BUYER_IDREF', $this->partyId($buyer))->setAttribute('type', 'buyer_specific');
+        $this->bmecatText($ref, 'SUPPLIER_IDREF', $this->partyId($supplier))->setAttribute('type', 'supplier_specific');
 
         return $ref;
     }
@@ -126,16 +119,20 @@ trait OpenTransWriterTrait {
         return $this->dom->createElementNS(self::OT_NS, $name);
     }
 
-    private function otText(DOMElement $parent, string $name, string $value): void {
+    private function otText(DOMElement $parent, string $name, string $value): DOMElement {
         $node = $this->dom->createElementNS(self::OT_NS, $name);
-        $node->appendChild($this->dom->createTextNode($value));
+        $node->appendChild($this->dom->createTextNode(XmlText::clean($value)));
         $parent->appendChild($node);
+
+        return $node;
     }
 
-    private function bmecatText(DOMElement $parent, string $name, string $value): void {
+    private function bmecatText(DOMElement $parent, string $name, string $value): DOMElement {
         $node = $this->dom->createElementNS(self::BMECAT_NS, 'bmecat:' . $name);
-        $node->appendChild($this->dom->createTextNode($value));
+        $node->appendChild($this->dom->createTextNode(XmlText::clean($value)));
         $parent->appendChild($node);
+
+        return $node;
     }
 
     /** DELIVERY_DATE block with identical start and end date. */

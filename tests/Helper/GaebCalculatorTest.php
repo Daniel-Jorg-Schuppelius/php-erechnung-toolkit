@@ -15,8 +15,11 @@ namespace Tests\Helper;
 use CommonToolkit\Enums\CurrencyCode;
 use CommonToolkit\ValueObjects\Money;
 use ERechnungToolkit\Entities\Gaeb\{GaebBoq, GaebItem, GaebSection, GaebTotals};
-use ERechnungToolkit\Enums\{GaebItemType, GaebMarkupType};
+use ERechnungToolkit\Enums\{GaebItemType, GaebMarkupType, GaebPhase};
+use ERechnungToolkit\Generators\GaebDaXmlGenerator;
 use ERechnungToolkit\Helper\Gaeb\GaebCalculator;
+use ERechnungToolkit\Parsers\GaebDaXmlParser;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\Contracts\BaseTestCase;
 
 /**
@@ -171,5 +174,75 @@ class GaebCalculatorTest extends BaseTestCase {
         $this->assertTrue($this->calculator->statedTotalMatches($matching));
         $this->assertFalse($this->calculator->statedTotalMatches($wrong));
         $this->assertNull($this->calculator->statedTotalMatches($this->boq()));
+    }
+
+    /**
+     * Positionen neben einer Grundposition von 2 x 25,00 = 50,00 und die Summe, die das Verzeichnis
+     * dafür ausweist: Eine Wahlposition ersetzt die Grundposition, statt dazuzukommen, eine
+     * Bedarfsposition ohne Gesamtbetrag steht nur als Preis da, ein Zuschlag kommt hinzu.
+     *
+     * @return array<string, array{string, string}>
+     */
+    public static function itemsBesideTheBaseItem(): array {
+        $priced = '<Qty>1.000</Qty><QU>Stck</QU><UP>70.000</UP><IT>70.00</IT>';
+        $markup = '<MarkupItem RNoPart="0020"><MarkupType>AllInCat</MarkupType>';
+
+        return [
+            'Wahlposition' => ["<Item RNoPart=\"0020\"><ALNGroupNo>1</ALNGroupNo><ALNSerNo>1</ALNSerNo>{$priced}</Item>", '50.00'],
+            'Grundausführung' => ["<Item RNoPart=\"0020\"><ALNGroupNo>1</ALNGroupNo><ALNSerNo>0</ALNSerNo>{$priced}</Item>", '120.00'],
+            'pauschale Wahlposition' => ["<Item RNoPart=\"0020\"><ALNGroupNo>1</ALNGroupNo><ALNSerNo>2</ALNSerNo><LumpSumItem>Yes</LumpSumItem>{$priced}</Item>", '50.00'],
+            'beauftragte Wahlposition' => ["<Item RNoPart=\"0020\"><ALNGroupNo>1</ALNGroupNo><ALNSerNo>1</ALNSerNo><Accepted>AltAccept</Accepted>{$priced}</Item>", '120.00'],
+            'abgewählte Grundausführung' => ["<Item RNoPart=\"0020\"><ALNGroupNo>1</ALNGroupNo><ALNSerNo>0</ALNSerNo><Accepted>BasReject</Accepted>{$priced}</Item>", '50.00'],
+            'Bedarfsposition ohne Gesamtbetrag' => ["<Item RNoPart=\"0020\"><Provis>WithoutTotal</Provis>{$priced}</Item>", '50.00'],
+            'Bedarfsposition mit Gesamtbetrag' => ["<Item RNoPart=\"0020\"><Provis>WithTotal</Provis>{$priced}</Item>", '120.00'],
+            'beauftragte Bedarfsposition' => ["<Item RNoPart=\"0020\"><Provis>WithoutTotal</Provis><ProvisAccpt>Yes</ProvisAccpt>{$priced}</Item>", '120.00'],
+            'Zuschlag mit Betrag' => ["{$markup}<ITMarkup>50.00</ITMarkup><Markup>10.000000</Markup><IT>5.00</IT></MarkupItem>", '55.00'],
+            'Zuschlag ohne Betrag' => ["{$markup}<Markup>12.500000</Markup></MarkupItem>", '56.25'],
+            'Zuschlag auf genannte Grundlage' => ['<MarkupItem RNoPart="0020"><MarkupType>IdentAsMark</MarkupType><ITMarkup>40.00</ITMarkup><Markup>10.000000</Markup></MarkupItem>', '54.00'],
+            'nicht angebotener Zuschlag' => ["{$markup}<NotOffered>Yes</NotOffered><IT>5.00</IT></MarkupItem>", '50.00'],
+        ];
+    }
+
+    #[DataProvider('itemsBesideTheBaseItem')]
+    public function test_total_follows_the_kind_of_the_item(string $item, string $expected): void {
+        $boq = $this->parsed('86', $item, $expected);
+
+        $this->assertSame($expected, $this->calculator->documentTotal($boq)->getAmount());
+        $this->assertSame($expected, $this->calculator->sectionTotal($boq, '01')->getAmount());
+        $this->assertTrue($this->calculator->statedTotalMatches($boq));
+    }
+
+    /** Auf Positionen, die nicht in der Summe stehen, fällt auch kein Zuschlag an. */
+    public function test_markup_base_leaves_out_what_the_total_leaves_out(): void {
+        $boq = $this->parsed(
+            '86',
+            '<Item RNoPart="0020"><Provis>WithoutTotal</Provis><Qty>1.000</Qty><QU>Stck</QU><UP>70.000</UP></Item>'
+            . '<MarkupItem RNoPart="0030"><MarkupType>AllInCat</MarkupType><Markup>10.000000</Markup></MarkupItem>',
+            '55.00'
+        );
+
+        $this->assertSame('50.00', $this->calculator->markupBase($boq, $boq->getItems()[2])->getAmount());
+        $this->assertSame('55.00', $this->calculator->documentTotal($boq)->getAmount());
+    }
+
+    /** Eine Rechnung führt nur Ausgeführtes: Dort zählt auch die abgerechnete Bedarfsposition. */
+    public function test_every_billed_item_counts_in_an_invoice(): void {
+        $item = '<Item RNoPart="0020"><Provis>WithoutTotal</Provis><BillQty>1.000</BillQty><QU>Stck</QU><UP>70.000</UP><IT>70.00</IT></Item>';
+        $boq = $this->parsed('89', $item, '120.00');
+
+        $this->assertTrue($this->calculator->statedTotalMatches($boq));
+        $xml = (new GaebDaXmlGenerator)->generate($this->parsed('86', $item, null), GaebPhase::Invoice);
+        $this->assertMatchesRegularExpression('~<Total>120(\\.00)?</Total>~', $xml);
+    }
+
+    private function parsed(string $phase, string $item, ?string $total): GaebBoq {
+        $stated = $total === null ? '' : "<Totals><Total>{$total}</Total></Totals>";
+
+        return (new GaebDaXmlParser)->parse(<<<XML
+            <GAEB xmlns="http://www.gaeb.de/GAEB_DA_XML/DA{$phase}/3.3"><Award><DP>{$phase}</DP><AwardInfo><Cur>EUR</Cur></AwardInfo>
+              <BoQ ID="B1"><BoQInfo><Name>LV</Name>{$stated}</BoQInfo><BoQBody><BoQCtgy RNoPart="01"><BoQBody><Itemlist>
+                <Item RNoPart="0010"><Qty>2.000</Qty><QU>Stck</QU><UP>25.000</UP><IT>50.00</IT></Item>{$item}
+              </Itemlist></BoQBody></BoQCtgy></BoQBody></BoQ></Award></GAEB>
+            XML);
     }
 }

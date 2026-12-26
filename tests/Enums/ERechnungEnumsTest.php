@@ -42,6 +42,34 @@ class ERechnungEnumsTest extends BaseTestCase {
         $this->assertFalse(InvoiceType::INVOICE->isCredit());
         $this->assertTrue(InvoiceType::CREDIT_NOTE->isCredit());
         $this->assertFalse(InvoiceType::CORRECTED_INVOICE->isCredit());
+        // Die selbst ausgestellte Rechnung ist eine Rechnung, die selbst ausgestellte Gutschrift nicht.
+        $this->assertFalse(InvoiceType::SELF_BILLED_INVOICE->isCredit());
+        $this->assertTrue(InvoiceType::SELF_BILLED_CREDIT_NOTE->isCredit());
+        $this->assertTrue(InvoiceType::SELF_BILLED_INVOICE->isSelfBilled());
+        $this->assertTrue(InvoiceType::SELF_BILLED_CREDIT_NOTE->isSelfBilled());
+        $this->assertFalse(InvoiceType::INVOICE->isSelfBilled());
+    }
+
+    /**
+     * Jeder Typcode steht in der EN-16931-Codeliste der UBL-Wurzel, die `isCredit()` wählt
+     * (BR-CL-01 im mitgelieferten Schematron); kein Gutschriftscode fehlt in der Aufzählung.
+     */
+    public function test_every_invoice_type_belongs_to_the_code_list_of_its_ubl_root(): void {
+        $schematron = (string) file_get_contents(dirname(__DIR__, 2) . '/data/kosit/resources/ubl/2.1/xsl/EN16931-UBL-validation.xsl');
+        $lists = [];
+        foreach (['InvoiceTypeCode', 'CreditNoteTypeCode'] as $element) {
+            if (preg_match("/self::cbc:{$element} and \\(\\(not\\(contains\\(normalize-space\\(\\.\\), ' '\\)\\) and contains\\('([ 0-9]+)'/", $schematron, $match) !== 1) {
+                $this->fail("Codeliste für {$element} im Schematron nicht gefunden.");
+            }
+            $lists[$element] = explode(' ', trim($match[1]));
+        }
+
+        foreach (InvoiceType::cases() as $type) {
+            $this->assertContains($type->value, $lists[$type->isCredit() ? 'CreditNoteTypeCode' : 'InvoiceTypeCode'], $type->name);
+            $this->assertNotSame('', $type->label());
+        }
+        $credits = array_filter(InvoiceType::cases(), static fn (InvoiceType $type): bool => $type->isCredit());
+        $this->assertEqualsCanonicalizing($lists['CreditNoteTypeCode'], array_map(static fn (InvoiceType $type): string => $type->value, $credits));
     }
 
     public function test_invoice_type_label(): void {
@@ -102,6 +130,9 @@ class ERechnungEnumsTest extends BaseTestCase {
         $this->assertEquals('59', PaymentMeansCode::SEPA_DIRECT_DEBIT->value);
         $this->assertEquals('48', PaymentMeansCode::BANK_CARD->value);
         $this->assertEquals('10', PaymentMeansCode::CASH->value);
+        $this->assertSame('Kreditkarte', PaymentMeansCode::from('54')->label());
+        $this->assertSame('Debitkarte', PaymentMeansCode::from('55')->label());
+        $this->assertSame('Online-Zahlungsdienst', PaymentMeansCode::from('68')->label());
     }
 
     public function test_payment_means_code_is_sepa(): void {

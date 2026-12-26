@@ -218,12 +218,13 @@ final class Party {
     /**
      * Creates a party with banking information.
      */
-    public function withBankingInfo(string $iban, ?string $bic = null, ?string $bankName = null): self {
+    public function withBankingInfo(string $iban, ?string $bic = null, ?string $bankName = null, ?string $accountName = null): self {
         $clone = clone $this;
         $cleanIban = strtoupper(str_replace(' ', '', $iban));
         $clone->iban = implode(' ', str_split($cleanIban, 4));
         $clone->bic = $bic !== null ? strtoupper(str_replace(' ', '', $bic)) : null;
         $clone->bankName = $bankName;
+        $clone->paymentAccountName = $accountName ?? $this->paymentAccountName;
         return $clone;
     }
 

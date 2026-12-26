@@ -18,7 +18,8 @@ use DOMDocument;
 use DOMElement;
 use ERechnungToolkit\Entities\Gaeb\{GaebBoq, GaebCatalogAssignment, GaebChangeOrder, GaebCostApproach, GaebCostElement, GaebCostType, GaebCosting, GaebFrameworkAgreement, GaebInvoice, GaebItem, GaebOrder, GaebOrderItem, GaebParty, GaebSection, GaebTotals};
 use ERechnungToolkit\Enums\{GaebAwardCategory, GaebChangeOrderStatus, GaebItemType, GaebPhase};
-use ERechnungToolkit\Helper\Gaeb\{GaebCalculator, GaebFormattedText, GaebOrdinals, GaebTakeoffRecord};
+use ERechnungToolkit\Helper\Gaeb\{GaebCalculator, GaebFormattedText, GaebOrdinals, GaebTakeoffRecord, GaebTakeoffSheet};
+use ERechnungToolkit\Helper\XmlText;
 use InvalidArgumentException;
 
 /**
@@ -40,6 +41,18 @@ final class GaebDaXmlGenerator {
     public function __construct(?GaebCalculator $calculator = null, ?GaebTakeoffRecord $takeoff = null) {
         $this->takeoff = $takeoff ?? new GaebTakeoffRecord;
         $this->calculator = $calculator ?? new GaebCalculator;
+    }
+
+    /** Aufmaß des zuletzt geschriebenen Dokuments; nur die X31 trägt eines. */
+    private ?GaebTakeoffSheet $sheet = null;
+
+    /**
+     * What the last {@see generate()} had to shorten.
+     *
+     * @return list<string>
+     */
+    public function getLosses(): array {
+        return $this->sheet?->getLosses() ?? [];
     }
 
     /**
@@ -106,6 +119,7 @@ final class GaebDaXmlGenerator {
         // Der Aufbau läuft von den Gruppen zu den Positionen. Ein Angebot aus
         // GAEB 90 nennt keine Gruppen - ohne sie fiele jede Position heraus.
         $boq = GaebOrdinals::withGroups($boq);
+        $this->sheet = $phase === GaebPhase::QuantitySurvey ? new GaebTakeoffSheet($boq, $this->takeoff) : null;
 
         $name = $projectName ?? $boq->getProjectName() ?? '';
         $ns = sprintf('http://www.gaeb.de/GAEB_DA_XML/DA%s/%s', $phase->value, self::VERSION);
@@ -119,11 +133,11 @@ final class GaebDaXmlGenerator {
         $info = $dom->createElement('GAEBInfo');
         $info->appendChild($dom->createElement('Version', self::VERSION));
         $info->appendChild($dom->createElement('VersDate', self::VERS_DATE));
-        $info->appendChild($dom->createElement('Date', $date ?? '2026-01-01'));
+        $info->appendChild($this->textElement($dom, 'Date', $date ?? '2026-01-01'));
         // Im Zeitvertrag sind Uhrzeit und Programmname Pflicht, in den übrigen
         // Phasen nicht - geschrieben werden sie überall, das kostet nichts und
         // erspart die Sonderbehandlung.
-        $info->appendChild($dom->createElement('Time', $time ?? '00:00:00'));
+        $info->appendChild($this->textElement($dom, 'Time', $time ?? '00:00:00'));
         $info->appendChild($this->textElement($dom, 'ProgSystem', $progSystem));
         $info->appendChild($this->textElement($dom, 'ProgName', $progSystem));
         $root->appendChild($info);
@@ -175,7 +189,7 @@ final class GaebDaXmlGenerator {
             $surveyInfo = $dom->createElement('QtyDetermInfo');
             $surveyInfo->appendChild($dom->createElement('MethodDescription', self::SURVEY_METHOD));
             if ($name !== '') {
-                $surveyInfo->appendChild($this->textElement($dom, 'ProjDescr', mb_substr($name, 0, 60)));
+                $surveyInfo->appendChild($this->textElement($dom, 'ProjDescr', $name, 60));
             }
             $award->appendChild($surveyInfo);
         }
@@ -247,13 +261,13 @@ final class GaebDaXmlGenerator {
         $boqInfo = $isSurvey ? $boqEl : $dom->createElement('BoQInfo');
         // Nur das Zeitvertrag-Angebot verzichtet auf den Kurznamen.
         if (!$isSurvey && $phase !== GaebPhase::FrameworkBid) {
-            $boqInfo->appendChild($this->textElement($dom, 'Name', mb_substr($name, 0, 20)));
+            $boqInfo->appendChild($this->textElement($dom, 'Name', $name, 20));
         }
         if ($phase->carriesTexts()) {
-            $boqInfo->appendChild($this->textElement($dom, 'LblBoQ', mb_substr($name, 0, 60)));
+            $boqInfo->appendChild($this->textElement($dom, 'LblBoQ', $name, 60));
             // Der Einzelauftrag datiert das Verzeichnis, auf das er sich beruft.
             if ($phase === GaebPhase::FrameworkCallOff) {
-                $boqInfo->appendChild($dom->createElement('Date', $date ?? '2026-01-01'));
+                $boqInfo->appendChild($this->textElement($dom, 'Date', $date ?? '2026-01-01'));
             }
             // Der Textumfang gehört zur Ausschreibung; der Zeitvertrag kennt
             // ihn nicht.
@@ -283,7 +297,7 @@ final class GaebDaXmlGenerator {
             // Die Rechnung verlangt die Summe des Verzeichnisses; wo das
             // Dokument keine mitbringt, wird sie gebildet.
             if ($isInvoice && $boq->getTotals()?->getTotal() === null) {
-                $boqInfo->appendChild($this->totalElement($dom, $this->calculator->documentTotal($boq)));
+                $boqInfo->appendChild($this->totalElement($dom, $this->calculator->documentTotal($boq, $phase)));
             } else {
                 $this->appendTotals($dom, $boqInfo, $boq->getTotals());
             }
@@ -359,7 +373,7 @@ final class GaebDaXmlGenerator {
             // dort nicht zu bilden.
             if ($phase->carriesPrices() && !$phase->isFrameworkAgreement()) {
                 if ($section->getTotals()?->getTotal() === null) {
-                    $ctgy->appendChild($this->totalElement($dom, $this->calculator->sectionTotal($boq, $section->getReference())));
+                    $ctgy->appendChild($this->totalElement($dom, $this->calculator->sectionTotal($boq, $section->getReference(), $phase)));
                 } else {
                     $this->appendTotals($dom, $ctgy, $section->getTotals());
                 }
@@ -406,13 +420,13 @@ final class GaebDaXmlGenerator {
         // Die Reihenfolge ist im Schema festgelegt: Alternativkennzeichen vor
         // der Bedarfsart, die Zuschlagsart erst hinter dem Nachtragsstatus.
         if ($item->getAlternativeGroup() !== null) {
-            $el->appendChild($dom->createElement('ALNGroupNo', $item->getAlternativeGroup()));
+            $el->appendChild($this->textElement($dom, 'ALNGroupNo', $item->getAlternativeGroup()));
         }
         if ($item->getAlternativeNo() !== null) {
             $el->appendChild($dom->createElement('ALNSerNo', (string) $item->getAlternativeNo()));
         }
         if ($item->getProvisionKind() !== null) {
-            $el->appendChild($dom->createElement('Provis', $item->getProvisionKind()));
+            $el->appendChild($this->textElement($dom, 'Provis', $item->getProvisionKind()));
         }
         if ($item->isNotApplicable()) {
             $el->appendChild($dom->createElement('NotAppl', 'Yes'));
@@ -486,10 +500,10 @@ final class GaebDaXmlGenerator {
             // Die Zuschlagsposition trägt einen Satz statt eines Einheitspreises
             // - und davor die Bemessungsgrundlage, ohne die der Satz nichts
             // aussagt. Das Schema verlangt beides in den Auftragsphasen.
-            $el->appendChild($dom->createElement('ITMarkup', $this->amount($this->calculator->markupBase($boq, $item))));
+            $el->appendChild($dom->createElement('ITMarkup', $this->amount($this->calculator->markupBase($boq, $item, $phase))));
             $el->appendChild($dom->createElement('Markup', $this->amount($item->getUnitPrice())));
             $el->appendChild($dom->createElement('IT', $this->amount(
-                $item->getTotalPrice() ?? $this->calculator->markupAmount($boq, $item)
+                $item->getTotalPrice() ?? $this->calculator->markupAmount($boq, $item, $phase)
             )));
         } elseif ($phase->carriesPrices() && $item->getUnitPrice() !== null && !$item->isNotOffered()) {
             $el->appendChild($dom->createElement('UP', $this->amount($item->getUnitPrice())));
@@ -606,12 +620,12 @@ final class GaebDaXmlGenerator {
         // Die Mengenermittlung trägt ihre Rechenzeilen an der Position - auch
         // dann als leeres Element, wenn zu dieser Ordnungszahl nichts aufgemessen
         // wurde: Die Datei bildet das ganze Verzeichnis ab.
-        if ($phase === GaebPhase::QuantitySurvey) {
+        if ($this->sheet !== null) {
             $determ = $dom->createElement('QtyDeterm');
-            foreach ($item->getTakeoffLines() as $line) {
+            foreach ($this->sheet->rows($item) as $row) {
                 $entry = $dom->createElement('QDetermItem');
                 $takeoff = $dom->createElement('QTakeoff');
-                $takeoff->setAttribute('Row', $this->takeoff->render($line));
+                $takeoff->setAttribute('Row', $row);
                 $entry->appendChild($takeoff);
                 $determ->appendChild($entry);
             }
@@ -869,14 +883,14 @@ final class GaebDaXmlGenerator {
         $day = $date ?? '2026-01-01';
 
         if ($phase === GaebPhase::FrameworkBid) {
-            $el->appendChild($dom->createElement('BidDate', $openingDate ?? $day));
+            $el->appendChild($this->textElement($dom, 'BidDate', $openingDate ?? $day));
 
             return $el;
         }
 
         if ($phase === GaebPhase::FrameworkCallOff) {
             $el->appendChild($this->textElement($dom, 'ContrNo', $framework?->getNumber() ?? '1'));
-            $el->appendChild($dom->createElement('ContrDate', $day));
+            $el->appendChild($this->textElement($dom, 'ContrDate', $day));
 
             return $el;
         }
@@ -890,17 +904,17 @@ final class GaebDaXmlGenerator {
                 $el->appendChild($dom->createElement('Cat', $chosen->value));
             }
         }
-        $el->appendChild($dom->createElement('Cur', $currency));
+        $el->appendChild($this->textElement($dom, 'Cur', $currency));
 
         if ($phase === GaebPhase::FrameworkAgreement) {
-            $el->appendChild($dom->createElement('BidDate', $openingDate ?? $day));
+            $el->appendChild($this->textElement($dom, 'BidDate', $openingDate ?? $day));
             $el->appendChild($this->frameworkElement($dom, $framework, true));
 
             return $el;
         }
 
         if ($openingDate !== null || $phase === GaebPhase::FrameworkRequestForBid) {
-            $el->appendChild($dom->createElement('OpenDate', $openingDate ?? $day));
+            $el->appendChild($this->textElement($dom, 'OpenDate', $openingDate ?? $day));
         }
         if ($phase === GaebPhase::FrameworkRequestForBid) {
             $el->appendChild($this->frameworkElement($dom, $framework));
@@ -935,8 +949,8 @@ final class GaebDaXmlGenerator {
         if ($phase === GaebPhase::InvoiceAttachment) {
             $header = $dom->createElement('InvoiceHeader');
             $header->appendChild($this->textElement($dom, 'RefInvoiceNo', $invoice->getNumber()));
-            $header->appendChild($dom->createElement('ServiceProvisionStartDate', $invoice->getServiceStart()));
-            $header->appendChild($dom->createElement('ServiceProvisionEndDate', $invoice->getServiceEnd()));
+            $header->appendChild($this->textElement($dom, 'ServiceProvisionStartDate', $invoice->getServiceStart()));
+            $header->appendChild($this->textElement($dom, 'ServiceProvisionEndDate', $invoice->getServiceEnd()));
             $parent->appendChild($header);
 
             $creator = $dom->createElement('InvoiceCreator');
@@ -951,7 +965,7 @@ final class GaebDaXmlGenerator {
 
         $header = $dom->createElement('InvoiceHeader');
         $header->appendChild($this->textElement($dom, 'InvoiceNo', $invoice->getNumber()));
-        $header->appendChild($dom->createElement('InvoiceDate', $invoice->getDate()));
+        $header->appendChild($this->textElement($dom, 'InvoiceDate', $invoice->getDate()));
         $header->appendChild($dom->createElement('InvoiceType', $invoice->getType()->value));
         if ($invoice->isCreditNote()) {
             $header->appendChild($dom->createElement('CreditNote', 'Yes'));
@@ -959,8 +973,8 @@ final class GaebDaXmlGenerator {
         if ($invoice->getSequentialNo() !== null) {
             $header->appendChild($this->textElement($dom, 'SequentialNo', $invoice->getSequentialNo()));
         }
-        $header->appendChild($dom->createElement('ServiceProvisionStartDate', $invoice->getServiceStart()));
-        $header->appendChild($dom->createElement('ServiceProvisionEndDate', $invoice->getServiceEnd()));
+        $header->appendChild($this->textElement($dom, 'ServiceProvisionStartDate', $invoice->getServiceStart()));
+        $header->appendChild($this->textElement($dom, 'ServiceProvisionEndDate', $invoice->getServiceEnd()));
         $parent->appendChild($header);
 
         // Der Ersteller nennt seine Steuernummer - Pflichtangabe des
@@ -981,7 +995,7 @@ final class GaebDaXmlGenerator {
         foreach ($invoice->getShares() as $share) {
             $el = $dom->createElement('InvoiceShare');
             $el->appendChild($dom->createElement('InvoiceShareType', $share->getType()->value));
-            $el->appendChild($this->textElement($dom, 'Description', mb_substr($share->getDescription(), 0, 256)));
+            $el->appendChild($this->textElement($dom, 'Description', $share->getDescription(), 256));
             // Betrag oder Prozentsatz, nie beides: Das Schema stellt sie zur
             // Wahl, weil ein Anteil auf genau eine Art definiert ist. Liegt
             // beides vor, gewinnt der Betrag - er ist der konkretere Wert.
@@ -998,7 +1012,7 @@ final class GaebDaXmlGenerator {
 
         $parent->appendChild($dom->createElement(
             'TotalGross',
-            $this->amount($invoice->getTotalGross() ?? $this->calculator->documentTotal($boq))
+            $this->amount($invoice->getTotalGross() ?? $this->calculator->documentTotal($boq, $phase))
         ));
     }
 
@@ -1016,11 +1030,11 @@ final class GaebDaXmlGenerator {
         $info = $dom->createElement('OrderInfo');
         foreach (['InquiryNo' => $order?->getInquiryNo(), 'OfferNo' => $order?->getOfferNo(), 'PartNo' => $order?->getOrderNo(), 'OrderConfNo' => $order?->getOrderConfirmationNo()] as $name => $value) {
             if ($value !== null) {
-                $info->appendChild($this->textElement($dom, $name, mb_substr($value, 0, 15)));
+                $info->appendChild($this->textElement($dom, $name, $value, 15));
             }
         }
-        $info->appendChild($dom->createElement('DeliveryDate', $order?->getDeliveryDate() ?? $date ?? '2026-01-01'));
-        $cur = $dom->createElement('Cur', $currency);
+        $info->appendChild($this->textElement($dom, 'DeliveryDate', $order?->getDeliveryDate() ?? $date ?? '2026-01-01'));
+        $cur = $this->textElement($dom, 'Cur', $currency);
         $cur->setAttribute('ISO', $currency);
         $info->appendChild($cur);
         if ($order?->getVatRate() !== null) {
@@ -1061,20 +1075,20 @@ final class GaebDaXmlGenerator {
         $el->setAttribute('ID', $item->getExternalId() ?? $this->identifier('A', $item->getCatalogArticleNo()));
 
         if ($item->getEan() !== null) {
-            $el->appendChild($dom->createElement('EAN', $item->getEan()));
+            $el->appendChild($this->textElement($dom, 'EAN', $item->getEan()));
         }
         if ($item->getSupplierArticleNo() !== null) {
-            $el->appendChild($this->textElement($dom, 'SupplierArtNo', mb_substr($item->getSupplierArticleNo(), 0, 15)));
+            $el->appendChild($this->textElement($dom, 'SupplierArtNo', $item->getSupplierArticleNo(), 15));
         }
         if ($item->getCustomerArticleNo() !== null) {
-            $el->appendChild($this->textElement($dom, 'CustomerArtNo', mb_substr($item->getCustomerArticleNo(), 0, 15)));
+            $el->appendChild($this->textElement($dom, 'CustomerArtNo', $item->getCustomerArticleNo(), 15));
         }
         $el->appendChild($this->textElement($dom, 'CatalogArtNo', $item->getCatalogArticleNo()));
         if ($item->getQuantity() !== null) {
             $el->appendChild($dom->createElement('Qty', $this->num($item->getQuantity())));
         }
         if ($item->getUnit() !== null) {
-            $el->appendChild($this->textElement($dom, 'QU', mb_substr($item->getUnit(), 0, 4)));
+            $el->appendChild($this->textElement($dom, 'QU', $item->getUnit(), 4));
         }
         if ($item->getDescription() !== null) {
             $description = $dom->createElement('Description');
@@ -1088,7 +1102,7 @@ final class GaebDaXmlGenerator {
                 $el->appendChild($dom->createElement('PriceBasis', $this->num($item->getPriceBasis())));
             }
         }
-        $el->appendChild($dom->createElement('DeliveryDate', $item->getDeliveryDate() ?? $order?->getDeliveryDate() ?? '2026-01-01'));
+        $el->appendChild($this->textElement($dom, 'DeliveryDate', $item->getDeliveryDate() ?? $order?->getDeliveryDate() ?? '2026-01-01'));
         if ($item->getVatRate() !== null) {
             $el->appendChild($dom->createElement('VAT', $this->num($item->getVatRate())));
         }
@@ -1112,9 +1126,9 @@ final class GaebDaXmlGenerator {
         $el->appendChild($dom->createElement('DP', $phase->value));
 
         $info = $dom->createElement('ECInfo');
-        $info->appendChild($this->textElement($dom, 'Name', mb_substr($costing?->getName() ?? 'Kostenermittlung', 0, 20)));
+        $info->appendChild($this->textElement($dom, 'Name', $costing?->getName() ?? 'Kostenermittlung', 20));
         if ($costing?->getLabel() !== null) {
-            $info->appendChild($this->textElement($dom, 'LblEC', mb_substr($costing->getLabel(), 0, 60)));
+            $info->appendChild($this->textElement($dom, 'LblEC', $costing->getLabel(), 60));
         }
         if ($costing?->getType() !== null) {
             $info->appendChild($dom->createElement('ECType', $costing->getType()->value));
@@ -1122,8 +1136,8 @@ final class GaebDaXmlGenerator {
         if ($costing?->getMethod() !== null) {
             $info->appendChild($dom->createElement('ECMethod', $costing->getMethod()->value));
         }
-        $info->appendChild($dom->createElement('Date', $costing?->getDate() ?? $date ?? '2026-01-01'));
-        $info->appendChild($dom->createElement('Cur', $currency));
+        $info->appendChild($this->textElement($dom, 'Date', $costing?->getDate() ?? $date ?? '2026-01-01'));
+        $info->appendChild($this->textElement($dom, 'Cur', $currency));
         $el->appendChild($info);
 
         $body = $dom->createElement('ECBody');
@@ -1142,7 +1156,7 @@ final class GaebDaXmlGenerator {
         if ($element->getNumber() !== null) {
             $el->appendChild($this->textElement($dom, $fullNumbers ? 'EleNo' : 'ElePart', $element->getNumber()));
         }
-        $el->appendChild($this->textElement($dom, 'Descr', mb_substr($element->getDescription(), 0, 60)));
+        $el->appendChild($this->textElement($dom, 'Descr', $element->getDescription(), 60));
         $this->appendCatalogAssignments($dom, $el, $element->getCatalogAssignments());
         if ($element->getRemark() !== null) {
             $el->appendChild($this->htmlText($dom, 'Remark', $element->getRemark()));
@@ -1191,22 +1205,22 @@ final class GaebDaXmlGenerator {
         $el = $dom->createElement('MastAgrInfo');
         // BidUpDown ist ein Kennzeichen („Auf-/Abgebot zugelassen"), kein Satz.
         $el->appendChild($dom->createElement('BidUpDown', 'Yes'));
-        $el->appendChild($this->htmlText($dom, 'MastAgrLbl', mb_substr($framework?->getLabel() ?? 'Zeitvertrag', 0, 60)));
+        $el->appendChild($this->htmlText($dom, 'MastAgrLbl', $framework?->getLabel() ?? 'Zeitvertrag', 60));
         if ($framework?->getNumber() !== null) {
             $el->appendChild($this->textElement($dom, 'MastAgrNo', $framework->getNumber()));
         }
         $el->appendChild($this->htmlText($dom, 'Descrip', $framework?->getDescription() ?? 'Ohne Angabe'));
-        $el->appendChild($dom->createElement('MastAgrBeg', $framework?->getBegin() ?? '2026-01-01'));
-        $el->appendChild($dom->createElement('MastAgrEnd', $framework?->getEnd() ?? '2026-12-31'));
+        $el->appendChild($this->textElement($dom, 'MastAgrBeg', $framework?->getBegin() ?? '2026-01-01'));
+        $el->appendChild($this->textElement($dom, 'MastAgrEnd', $framework?->getEnd() ?? '2026-12-31'));
         if ($withDate) {
             // Der Rahmenauftrag nennt zusätzlich den Tag des Vertragsschlusses.
-            $el->appendChild($dom->createElement('MastAgrDate', $framework?->getBegin() ?? '2026-01-01'));
+            $el->appendChild($this->textElement($dom, 'MastAgrDate', $framework?->getBegin() ?? '2026-01-01'));
         }
         if ($framework?->getMinimumValue() !== null) {
-            $el->appendChild($dom->createElement('MinContrVal', $framework->getMinimumValue()));
+            $el->appendChild($this->textElement($dom, 'MinContrVal', $framework->getMinimumValue()));
         }
         if ($framework?->getMinimumAward() !== null) {
-            $el->appendChild($dom->createElement('MinContrAwd', $framework->getMinimumAward()));
+            $el->appendChild($this->textElement($dom, 'MinContrAwd', $framework->getMinimumAward()));
         }
 
         return $el;
@@ -1215,7 +1229,7 @@ final class GaebDaXmlGenerator {
     /** Head of an addendum - the order of the elements is fixed by the schema. */
     private function changeOrderElement(DOMDocument $dom, GaebChangeOrder $order): DOMElement {
         $el = $dom->createElement('COInfo');
-        $el->appendChild($dom->createElement('CONo', $order->getNumber()));
+        $el->appendChild($this->textElement($dom, 'CONo', $order->getNumber()));
         if ($order->getPhase() !== null) {
             $el->appendChild($dom->createElement('COPhase', $order->getPhase()->value));
         }
@@ -1229,10 +1243,10 @@ final class GaebDaXmlGenerator {
             $el->appendChild($this->htmlText($dom, 'COReas', $order->getReason()));
         }
         if ($order->getContractReference() !== null) {
-            $el->appendChild($this->textElement($dom, 'RefBoQCOInfo', mb_substr($order->getContractReference(), 0, 60)));
+            $el->appendChild($this->textElement($dom, 'RefBoQCOInfo', $order->getContractReference(), 60));
         }
         if ($order->getDate() !== null) {
-            $el->appendChild($dom->createElement('CODate', $order->getDate()));
+            $el->appendChild($this->textElement($dom, 'CODate', $order->getDate()));
         }
 
         return $el;
@@ -1297,7 +1311,7 @@ final class GaebDaXmlGenerator {
             $el->appendChild($description);
         }
         if ($costType->getUnit() !== null) {
-            $el->appendChild($this->textElement($dom, 'CostTypeUnit', mb_substr($costType->getUnit(), 0, 4)));
+            $el->appendChild($this->textElement($dom, 'CostTypeUnit', $costType->getUnit(), 4));
         }
         if ($costType->getMarkup() !== null) {
             $el->appendChild($dom->createElement('Markup', $this->num($costType->getMarkup())));
@@ -1322,7 +1336,7 @@ final class GaebDaXmlGenerator {
             // Ohne eigene Einheit gilt die der Kostenart - sie hier zu
             // wiederholen hieße, dieselbe Angabe zweimal zu führen.
             if ($approach->getUnit() !== null) {
-                $el->appendChild($this->textElement($dom, 'CostApproachQU', mb_substr($approach->getUnit(), 0, 4)));
+                $el->appendChild($this->textElement($dom, 'CostApproachQU', $approach->getUnit(), 4));
             }
             if ($approach->getPerformance() !== null) {
                 $el->appendChild($dom->createElement('Performance', $this->num($approach->getPerformance())));
@@ -1378,14 +1392,15 @@ final class GaebDaXmlGenerator {
         return NumberHelper::toUSFormat((float) $value, 4, trimTrailingZeros: true);
     }
 
-    private function textElement(DOMDocument $dom, string $name, string $value): DOMElement {
-        return $dom->createElement($name, htmlspecialchars($value, ENT_XML1));
+    /** @param int|null $length characters the schema allows for the element */
+    private function textElement(DOMDocument $dom, string $name, string $value, ?int $length = null): DOMElement {
+        return $dom->createElement($name, XmlText::escape($value, $length));
     }
 
-    private function htmlText(DOMDocument $dom, string $name, string $value): DOMElement {
+    private function htmlText(DOMDocument $dom, string $name, string $value, ?int $length = null): DOMElement {
         $wrapper = $dom->createElement($name);
         $p = $dom->createElement('p');
-        GaebFormattedText::append($dom, $p, $value);
+        GaebFormattedText::append($dom, $p, XmlText::clean($value, $length));
         $wrapper->appendChild($p);
 
         return $wrapper;

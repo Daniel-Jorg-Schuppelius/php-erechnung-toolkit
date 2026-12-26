@@ -18,7 +18,8 @@ namespace ERechnungToolkit\Entities\Gaeb;
  * The survey is not a list of numbers but a small calculation: each line names
  * a formula, its values and an address under which the result can be picked up
  * again. Lines marked as a comment carry only text, a helper value is not added
- * to the total, and a subtotal closes what came before it.
+ * to the total, and a subtotal closes what came before it: its address stands for
+ * the sum, not for the result of the line.
  */
 final class GaebTakeoffLine {
     /** Comment - carries explanation only, no arithmetic. */
@@ -30,7 +31,13 @@ final class GaebTakeoffLine {
     /** Subtotal of the lines before it. */
     public const KIND_SUBTOTAL = 'Z';
 
-    /** @param list<string> $values raw value fields, in the order of the line */
+    /** Sum of the item so far (Positionssumme), regardless of the subtotal index. */
+    public const KIND_ITEM_TOTAL = 'P';
+
+    /**
+     * @param list<string> $values raw value fields, in the order of the line
+     * @param string|null $subtotalIndex Zwischensummen-Index (V): lines of one subtotal share it
+     */
     public function __construct(
         private readonly string $kind = ' ',
         private readonly ?string $explanation = null,
@@ -38,10 +45,11 @@ final class GaebTakeoffLine {
         private readonly ?string $formula = null,
         private readonly array $values = [],
         private readonly ?string $address = null,
-        private readonly bool $closesResult = false
+        private readonly bool $closesResult = false,
+        private readonly ?string $subtotalIndex = null
     ) {}
 
-    /** `*`, `H`, `Z` or a space for an ordinary line. */
+    /** `*`, `H`, `Z`, `P`, `S` (estimated quantity) or a space for an ordinary line. */
     public function getKind(): string {
         return $this->kind;
     }
@@ -50,7 +58,7 @@ final class GaebTakeoffLine {
         return $this->explanation;
     }
 
-    /** Multiplier of the line, e.g. a repeat count. */
+    /** Multiplier of the line, e.g. a repeat count; `-` alone takes the line off once. */
     public function getFactor(): ?string {
         return $this->factor;
     }
@@ -75,6 +83,11 @@ final class GaebTakeoffLine {
         return $this->closesResult;
     }
 
+    /** Subtotal index (REB-VB 23.003, column 12); a change of it starts a new subtotal. */
+    public function getSubtotalIndex(): ?string {
+        return $this->subtotalIndex;
+    }
+
     public function isComment(): bool {
         return $this->kind === self::KIND_COMMENT;
     }
@@ -85,6 +98,10 @@ final class GaebTakeoffLine {
 
     public function isSubtotal(): bool {
         return $this->kind === self::KIND_SUBTOTAL;
+    }
+
+    public function isItemTotal(): bool {
+        return $this->kind === self::KIND_ITEM_TOTAL;
     }
 
     /** Does the line contribute to the quantity of its item? */

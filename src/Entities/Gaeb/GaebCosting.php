@@ -30,6 +30,7 @@ use ERechnungToolkit\Enums\{GaebCostingMethod, GaebCostingType};
 final class GaebCosting {
     /**
      * @param list<GaebCostElement> $elements
+     * @param list<string> $warnings Hinweise des Lesers, etwa zur Währung
      */
     public function __construct(
         private readonly string $name,
@@ -39,6 +40,7 @@ final class GaebCosting {
         private readonly ?GaebCostingMethod $method = null,
         private readonly ?string $date = null,
         private readonly bool $fullElementNumbers = true,
+        private readonly array $warnings = [],
     ) {}
 
     /** Kurzbezeichnung (Pflicht im Kopf). */
@@ -73,5 +75,14 @@ final class GaebCosting {
      */
     public function hasFullElementNumbers(): bool {
         return $this->fullElementNumbers;
+    }
+
+    /**
+     * Was der Leser nicht deuten konnte, etwa eine unbekannte Währung.
+     *
+     * @return list<string>
+     */
+    public function getWarnings(): array {
+        return $this->warnings;
     }
 }

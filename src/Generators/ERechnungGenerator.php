@@ -16,9 +16,9 @@ use CommonToolkit\ValueObjects\Money;
 use DateTimeImmutable;
 use DOMDocument;
 use DOMElement;
-use ERechnungToolkit\Entities\{AllowanceCharge, Document, InvoiceLine, Party, Period, PostalAddress};
-use ERechnungToolkit\Enums\{ERechnungProfile, TaxCategory, UnitCode};
-use ERechnungToolkit\Helper\{DecimalText, SupportingDocumentXml};
+use ERechnungToolkit\Entities\{AllowanceCharge, Document, InvoiceLine, Party, PaymentInstruction, Period, PostalAddress};
+use ERechnungToolkit\Enums\{ERechnungProfile, PaymentMeansCode, TaxCategory, UnitCode};
+use ERechnungToolkit\Helper\{DecimalText, SupportingDocumentXml, XmlText};
 use ERRORToolkit\Traits\ErrorLog;
 use RuntimeException;
 
@@ -97,7 +97,7 @@ final class ERechnungGenerator {
 
         // InvoiceTypeCode / CreditNoteTypeCode
         $typeTag = $isCredit ? 'cbc:CreditNoteTypeCode' : 'cbc:InvoiceTypeCode';
-        $this->addUblElement($dom, $root, $typeTag, $document->getInvoiceType()->value);
+        $this->addUblElement($dom, $root, $typeTag, $document->getInvoiceTypeCode());
 
         // Notes
         foreach ($document->getNotes() as $note) {
@@ -171,15 +171,22 @@ final class ERechnungGenerator {
             $root->appendChild($projectRef);
         }
 
-        // AccountingSupplierParty (Seller)
+        // AccountingSupplierParty (Seller); die Gläubiger-ID (BT-90) steht am Zahlungsempfänger, ohne ihn am Verkäufer.
+        $payee = $document->getPayee();
+        $creditorId = $document->getDirectDebit()?->getCreditorId();
         $supplierParty = $dom->createElementNS(self::CAC_NS, 'cac:AccountingSupplierParty');
-        $this->addUblParty($dom, $supplierParty, $document->getSeller());
+        $supplierParty->appendChild($this->ubl()->party($dom, $document->getSeller(), $payee === null ? $creditorId : null));
         $root->appendChild($supplierParty);
 
         // AccountingCustomerParty (Buyer)
         $customerParty = $dom->createElementNS(self::CAC_NS, 'cac:AccountingCustomerParty');
         $this->addUblParty($dom, $customerParty, $document->getBuyer());
         $root->appendChild($customerParty);
+
+        // PayeeParty (BG-10)
+        if ($payee !== null) {
+            $root->appendChild($this->ubl()->payeeParty($dom, $payee, $creditorId));
+        }
 
         // Delivery (BG-13): Lieferdatum (BT-72), Lieferort (BT-71, BG-15), Empfänger (BT-70)
         $delivery = $dom->createElementNS(self::CAC_NS, 'cac:Delivery');
@@ -193,18 +200,14 @@ final class ERechnungGenerator {
             $root->appendChild($delivery);
         }
 
-        // PaymentMeans
-        $paymentMeansCode = $document->getPaymentMeansCode();
-        if ($paymentMeansCode !== null || $document->getSeller()->hasBankingInfo()) {
+        // PaymentMeans (BG-16)
+        $directDebitCarrier = $this->directDebitCarrier($document);
+        foreach ($this->paymentInstructions($document) as $index => $instruction) {
             $paymentMeans = $dom->createElementNS(self::CAC_NS, 'cac:PaymentMeans');
-            $this->addUblElement(
-                $dom,
-                $paymentMeans,
-                'cbc:PaymentMeansCode',
-                $paymentMeansCode !== null ? $paymentMeansCode->value : '30'
-            );
+            $this->addUblElement($dom, $paymentMeans, 'cbc:PaymentMeansCode', $instruction->getTypeCode());
 
-            if ($isCredit && $document->getDueDate() !== null) {
+            // Die Fälligkeit gibt es je Beleg nur einmal (UBL-SR-45).
+            if ($isCredit && $index === 0 && $document->getDueDate() !== null) {
                 $this->addUblElement($dom, $paymentMeans, 'cbc:PaymentDueDate', $document->getDueDate()->format('Y-m-d'));
             }
 
@@ -213,18 +216,21 @@ final class ERechnungGenerator {
                 $this->addUblElement($dom, $paymentMeans, 'cbc:PaymentID', $document->getRemittanceInformation());
             }
 
-            if ($document->getSeller()->hasBankingInfo()) {
+            if ($instruction->getIban() !== null) {
                 $payeeAccount = $dom->createElementNS(self::CAC_NS, 'cac:PayeeFinancialAccount');
-                $this->addUblElement($dom, $payeeAccount, 'cbc:ID', $this->normalizeIban($document->getSeller()->getIban()));
-                if ($document->getSeller()->getPaymentAccountName() !== null) {
-                    $this->addUblElement($dom, $payeeAccount, 'cbc:Name', $document->getSeller()->getPaymentAccountName());
+                $this->addUblElement($dom, $payeeAccount, 'cbc:ID', $this->normalizeIban($instruction->getIban()));
+                if ($instruction->getAccountName() !== null) {
+                    $this->addUblElement($dom, $payeeAccount, 'cbc:Name', $instruction->getAccountName());
                 }
-                if ($document->getSeller()->getBic() !== null) {
+                if ($instruction->getBic() !== null) {
                     $finInst = $dom->createElementNS(self::CAC_NS, 'cac:FinancialInstitutionBranch');
-                    $this->addUblElement($dom, $finInst, 'cbc:ID', $document->getSeller()->getBic());
+                    $this->addUblElement($dom, $finInst, 'cbc:ID', $instruction->getBic());
                     $payeeAccount->appendChild($finInst);
                 }
                 $paymentMeans->appendChild($payeeAccount);
+            }
+            if ($index === $directDebitCarrier) {
+                $this->addUblMandate($dom, $paymentMeans, $document);
             }
             $root->appendChild($paymentMeans);
         }
@@ -353,6 +359,16 @@ final class ERechnungGenerator {
                 $prepaid->setAttribute('currencyID', $currency);
             }
 
+            if (!$document->getMonetaryTotal()->getPayableRoundingAmount()->isZero()) {
+                $rounding = $this->addUblElement(
+                    $dom,
+                    $monetaryTotal,
+                    'cbc:PayableRoundingAmount',
+                    $this->formatAmount($document->getMonetaryTotal()->getPayableRoundingAmount())
+                );
+                $rounding->setAttribute('currencyID', $currency);
+            }
+
             $payable = $this->addUblElement(
                 $dom,
                 $monetaryTotal,
@@ -411,7 +427,7 @@ final class ERechnungGenerator {
         // ExchangedDocument
         $exchangedDoc = $dom->createElementNS(self::CII_NS, 'rsm:ExchangedDocument');
         $this->addCiiElement($dom, $exchangedDoc, 'ram:ID', $document->getId());
-        $this->addCiiElement($dom, $exchangedDoc, 'ram:TypeCode', $document->getInvoiceType()->value);
+        $this->addCiiElement($dom, $exchangedDoc, 'ram:TypeCode', $document->getInvoiceTypeCode());
 
         $issueDateTime = $dom->createElementNS(self::RAM_NS, 'ram:IssueDateTime');
         $dateTimeString = $dom->createElementNS(self::UDT_NS, 'udt:DateTimeString');
@@ -482,6 +498,14 @@ final class ERechnungGenerator {
             $this->logWarning('Profil ohne AdditionalReferencedDocument: Unterlagen und Objektkennung entfallen', ['profile' => $document->getProfile()->name]);
         }
 
+        // SpecifiedProcuringProject: Projekt (BT-11); CII verlangt neben der Kennung einen Namen.
+        if ($document->getProjectReference() !== null && $document->getProfile()->supportsFullModel()) {
+            $project = $dom->createElementNS(self::RAM_NS, 'ram:SpecifiedProcuringProject');
+            $this->addCiiElement($dom, $project, 'ram:ID', $document->getProjectReference());
+            $this->addCiiElement($dom, $project, 'ram:Name', 'Project reference');
+            $agreement->appendChild($project);
+        }
+
         $transaction->appendChild($agreement);
 
         // ApplicableHeaderTradeDelivery — XSD-Sequenz: ShipToTradeParty vor ActualDeliverySupplyChainEvent.
@@ -508,6 +532,13 @@ final class ERechnungGenerator {
         // ApplicableHeaderTradeSettlement
         $settlement = $dom->createElementNS(self::RAM_NS, 'ram:ApplicableHeaderTradeSettlement');
 
+        // CreditorReferenceID / Gläubiger-ID (BT-90)
+        $supportsPayment = $document->getProfile()->supportsPayment();
+        $creditorId = $document->getDirectDebit()?->getCreditorId();
+        if ($creditorId !== null && $supportsPayment) {
+            $this->addCiiElement($dom, $settlement, 'ram:CreditorReferenceID', $creditorId);
+        }
+
         // PaymentReference / Verwendungszweck (BT-83)
         if ($document->getRemittanceInformation() !== null) {
             $this->addCiiElement($dom, $settlement, 'ram:PaymentReference', $document->getRemittanceInformation());
@@ -515,30 +546,40 @@ final class ERechnungGenerator {
 
         $this->addCiiElement($dom, $settlement, 'ram:InvoiceCurrencyCode', $document->getCurrency()->value);
 
-        // PaymentMeans
-        $paymentMeansCode = $document->getPaymentMeansCode();
-        if ($paymentMeansCode !== null || $document->getSeller()->hasBankingInfo()) {
-            $paymentMeans = $dom->createElementNS(self::RAM_NS, 'ram:SpecifiedTradeSettlementPaymentMeans');
-            $this->addCiiElement(
-                $dom,
-                $paymentMeans,
-                'ram:TypeCode',
-                $paymentMeansCode !== null ? $paymentMeansCode->value : '30'
-            );
+        // PayeeTradeParty (BG-10)
+        if ($document->getPayee() !== null) {
+            if ($supportsPayment) {
+                $settlement->appendChild($this->createCiiPayee($dom, $document->getPayee()));
+            } else {
+                $this->logWarning('Profil ohne Zahlungsempfänger: PayeeTradeParty entfällt', ['profile' => $document->getProfile()->name]);
+            }
+        }
 
-            if ($document->getSeller()->hasBankingInfo()) {
+        // PaymentMeans (BG-16)
+        $directDebitCarrier = $this->directDebitCarrier($document);
+        foreach ($this->paymentInstructions($document) as $index => $instruction) {
+            $paymentMeans = $dom->createElementNS(self::RAM_NS, 'ram:SpecifiedTradeSettlementPaymentMeans');
+            $this->addCiiElement($dom, $paymentMeans, 'ram:TypeCode', $instruction->getTypeCode());
+
+            $debitedIban = $index === $directDebitCarrier ? $document->getDirectDebit()?->getDebitedIban() : null;
+            if ($debitedIban !== null) {
+                $payerAccount = $dom->createElementNS(self::RAM_NS, 'ram:PayerPartyDebtorFinancialAccount');
+                $this->addCiiElement($dom, $payerAccount, 'ram:IBANID', $this->normalizeIban($debitedIban));
+                $paymentMeans->appendChild($payerAccount);
+            }
+
+            if ($instruction->getIban() !== null) {
                 $payeeAccount = $dom->createElementNS(self::RAM_NS, 'ram:PayeePartyCreditorFinancialAccount');
-                $this->addCiiElement($dom, $payeeAccount, 'ram:IBANID', $this->normalizeIban($document->getSeller()->getIban()));
-                if ($document->getSeller()->getPaymentAccountName() !== null) {
-                    $this->addCiiElement($dom, $payeeAccount, 'ram:AccountName', $document->getSeller()->getPaymentAccountName());
+                $this->addCiiElement($dom, $payeeAccount, 'ram:IBANID', $this->normalizeIban($instruction->getIban()));
+                if ($instruction->getAccountName() !== null) {
+                    $this->addCiiElement($dom, $payeeAccount, 'ram:AccountName', $instruction->getAccountName());
                 }
                 $paymentMeans->appendChild($payeeAccount);
-
-                if ($document->getSeller()->getBic() !== null) {
-                    $payeeInst = $dom->createElementNS(self::RAM_NS, 'ram:PayeeSpecifiedCreditorFinancialInstitution');
-                    $this->addCiiElement($dom, $payeeInst, 'ram:BICID', $document->getSeller()->getBic());
-                    $paymentMeans->appendChild($payeeInst);
-                }
+            }
+            if ($instruction->getIban() !== null && $instruction->getBic() !== null) {
+                $payeeInst = $dom->createElementNS(self::RAM_NS, 'ram:PayeeSpecifiedCreditorFinancialInstitution');
+                $this->addCiiElement($dom, $payeeInst, 'ram:BICID', $instruction->getBic());
+                $paymentMeans->appendChild($payeeInst);
             }
             $settlement->appendChild($paymentMeans);
         }
@@ -556,6 +597,12 @@ final class ERechnungGenerator {
                 $this->addCiiElement($dom, $tax, 'ram:CategoryCode', $subtotal->getCategoryCode());
                 if ($subtotal->getExemptionReasonCode() !== null) {
                     $this->addCiiElement($dom, $tax, 'ram:ExemptionReasonCode', $subtotal->getExemptionReasonCode());
+                }
+                // Steuerdatum (BT-7): CII führt es je Steuergruppe, für alle gleich.
+                if ($document->getTaxPointDate() !== null && $document->getProfile()->supportsFullModel()) {
+                    $taxPoint = $dom->createElementNS(self::RAM_NS, 'ram:TaxPointDate');
+                    $this->addCiiElement($dom, $taxPoint, 'udt:DateString', $document->getTaxPointDate()->format('Ymd'))->setAttribute('format', '102');
+                    $tax->appendChild($taxPoint);
                 }
                 // BT-119 auch bei „nicht steuerbar“ (BR-DE-14), wie im UBL-Zweig.
                 $this->addCiiElement($dom, $tax, 'ram:RateApplicablePercent', $this->formatAmount($subtotal->getPercent()));
@@ -579,7 +626,8 @@ final class ERechnungGenerator {
         // Rechnung mit Fälligkeit, aber ohne Zahlungsbedingungen braucht den
         // Block trotzdem, sonst fehlt BT-9 und BR-CO-25 schlägt an (UBL trägt
         // BT-9 als cbc:DueDate im Kopf).
-        if ($document->getPaymentTerms() !== null || $document->getDueDate() !== null) {
+        $mandate = $supportsPayment ? $this->mandateReference($document) : null;
+        if ($document->getPaymentTerms() !== null || $document->getDueDate() !== null || $mandate !== null) {
             $paymentTerms = $dom->createElementNS(self::RAM_NS, 'ram:SpecifiedTradePaymentTerms');
             if ($document->getPaymentTerms()?->getNote() !== null) {
                 $this->addCiiElement($dom, $paymentTerms, 'ram:Description', $document->getPaymentTerms()->getNote());
@@ -591,6 +639,9 @@ final class ERechnungGenerator {
                 $dateTimeStr->textContent = $document->getDueDate()->format('Ymd');
                 $dueDateTime->appendChild($dateTimeStr);
                 $paymentTerms->appendChild($dueDateTime);
+            }
+            if ($mandate !== null) {
+                $this->addCiiElement($dom, $paymentTerms, 'ram:DirectDebitMandateID', $mandate);
             }
             $settlement->appendChild($paymentTerms);
         }
@@ -636,6 +687,20 @@ final class ERechnungGenerator {
                 $this->formatAmount($document->getTaxTotal()?->getTaxAmount())
             );
             $taxTotal->setAttribute('currencyID', $document->getCurrency()->value);
+
+            // Rundungsbetrag (BT-114): ohne ihn geht der Zahlbetrag nicht auf (BR-CO-16).
+            if (!$document->getMonetaryTotal()->getPayableRoundingAmount()->isZero()) {
+                if ($document->getProfile()->supportsFullModel()) {
+                    $this->addCiiElement(
+                        $dom,
+                        $summation,
+                        'ram:RoundingAmount',
+                        $this->formatAmount($document->getMonetaryTotal()->getPayableRoundingAmount())
+                    );
+                } else {
+                    $this->logWarning('Profil ohne Rundungsbetrag: BT-114 entfällt', ['profile' => $document->getProfile()->name]);
+                }
+            }
 
             $this->addCiiElement(
                 $dom,
@@ -696,7 +761,7 @@ final class ERechnungGenerator {
             'qdt' => self::QDT_NS,
             default => self::CII_NS,
         };
-        $elem = $dom->createElementNS($ns, $name, htmlspecialchars($value, ENT_XML1, 'UTF-8'));
+        $elem = $dom->createElementNS($ns, $name, XmlText::escape($value));
         $parent->appendChild($elem);
         return $elem;
     }
@@ -710,6 +775,74 @@ final class ERechnungGenerator {
      */
     private function normalizeIban(?string $iban): string {
         return $this->ubl()->normalizeIban($iban);
+    }
+
+    /**
+     * Zahlungsanweisungen (BG-16): die am Beleg, sonst eine aus Zahlungsart und
+     * Bankverbindung des Zahlungsempfängers oder des Verkäufers.
+     *
+     * @return list<PaymentInstruction>
+     */
+    private function paymentInstructions(Document $document): array {
+        $given = $document->getPaymentInstructions();
+        if ($given !== []) {
+            // Ohne Zahlungsart wäre der Beleg ungültig (BR-49).
+            return array_map(static fn (PaymentInstruction $i): PaymentInstruction => $i->getTypeCode() !== '' ? $i : new PaymentInstruction(
+                PaymentMeansCode::CREDIT_TRANSFER->value,
+                $i->getIban(),
+                $i->getBic(),
+                $i->getAccountName()
+            ), $given);
+        }
+
+        $payee = $document->getPayee();
+        $account = $payee !== null && $payee->hasBankingInfo() ? $payee : $document->getSeller();
+        $code = $document->getPaymentMeansCode();
+        if ($code === null && !$account->hasBankingInfo()) {
+            return [];
+        }
+
+        return [new PaymentInstruction(
+            ($code ?? PaymentMeansCode::CREDIT_TRANSFER)->value,
+            $account->getIban(),
+            $account->getBic(),
+            $account->getPaymentAccountName()
+        )];
+    }
+
+    /** Anweisung, die die Lastschrift (BG-19) trägt: die erste mit Lastschriftcode, sonst die erste. */
+    private function directDebitCarrier(Document $document): int {
+        foreach ($this->paymentInstructions($document) as $index => $instruction) {
+            if ($instruction->getPaymentMeansCode()?->isDirectDebit() === true) {
+                return $index;
+            }
+        }
+
+        return 0;
+    }
+
+    /** Mandatsreferenz (BT-89) der Lastschrift oder der Zahlungsbedingungen. */
+    private function mandateReference(Document $document): ?string {
+        return $document->getDirectDebit()?->getMandateReference() ?? $document->getPaymentTerms()?->getMandateReference();
+    }
+
+    private function addUblMandate(DOMDocument $dom, DOMElement $paymentMeans, Document $document): void {
+        $reference = $this->mandateReference($document);
+        $debitedIban = $document->getDirectDebit()?->getDebitedIban();
+        if ($reference === null && $debitedIban === null) {
+            return;
+        }
+
+        $mandate = $dom->createElementNS(self::CAC_NS, 'cac:PaymentMandate');
+        if ($reference !== null) {
+            $this->addUblElement($dom, $mandate, 'cbc:ID', $reference);
+        }
+        if ($debitedIban !== null) {
+            $payerAccount = $dom->createElementNS(self::CAC_NS, 'cac:PayerFinancialAccount');
+            $this->addUblElement($dom, $payerAccount, 'cbc:ID', $this->normalizeIban($debitedIban));
+            $mandate->appendChild($payerAccount);
+        }
+        $paymentMeans->appendChild($mandate);
     }
 
     private function addUblParty(DOMDocument $dom, DOMElement $parent, Party $party): void {
@@ -836,6 +969,32 @@ final class ERechnungGenerator {
         }
 
         return $shipTo;
+    }
+
+    /**
+     * Zahlungsempfänger (BG-10) als `ram:PayeeTradeParty`: Kennung (BT-60) mit
+     * Schema als GlobalID, sonst als ID; Name (BT-59); Registernummer (BT-61).
+     */
+    private function createCiiPayee(DOMDocument $dom, Party $payee): DOMElement {
+        $elem = $dom->createElementNS(self::RAM_NS, 'ram:PayeeTradeParty');
+        $scheme = $payee->getLegalEntityScheme();
+        if ($payee->getLegalEntityId() !== null) {
+            $id = $this->addCiiElement($dom, $elem, $scheme !== null ? 'ram:GlobalID' : 'ram:ID', $payee->getLegalEntityId());
+            if ($scheme !== null) {
+                $id->setAttribute('schemeID', $scheme);
+            }
+        }
+        $this->addCiiElement($dom, $elem, 'ram:Name', $payee->getName());
+        if ($payee->getLegalRegistrationId() !== null) {
+            $organization = $dom->createElementNS(self::RAM_NS, 'ram:SpecifiedLegalOrganization');
+            $legalId = $this->addCiiElement($dom, $organization, 'ram:ID', $payee->getLegalRegistrationId());
+            if ($payee->getLegalRegistrationScheme() !== null) {
+                $legalId->setAttribute('schemeID', $payee->getLegalRegistrationScheme());
+            }
+            $elem->appendChild($organization);
+        }
+
+        return $elem;
     }
 
     /**
@@ -1060,6 +1219,13 @@ final class ERechnungGenerator {
         // Objektkennung der Position (BT-128) — in CII unter der Positionsabrechnung.
         if ($line->getObjectIdentifier() !== null && $profile->supportsReferencedDocuments()) {
             $settlement->appendChild($this->createCiiObjectReference($dom, $line->getObjectIdentifier(), $line->getObjectIdentifierScheme()));
+        }
+
+        // Kontierung der Position (BT-133)
+        if ($line->getAccountingCost() !== null && $profile->supportsFullModel()) {
+            $account = $dom->createElementNS(self::RAM_NS, 'ram:ReceivableSpecifiedTradeAccountingAccount');
+            $this->addCiiElement($dom, $account, 'ram:ID', $line->getAccountingCost());
+            $settlement->appendChild($account);
         }
 
         $lineItem->appendChild($settlement);

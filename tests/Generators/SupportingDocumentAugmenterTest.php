@@ -140,15 +140,8 @@ class SupportingDocumentAugmenterTest extends BaseTestCase {
     }
 
     public function test_cii_documents_go_before_the_following_schema_elements(): void {
-        $xml = $this->invoiceXml('cii-plain');
-        // ProcuringProject folgt laut Schema auf AdditionalReferencedDocument
-        $xml = str_replace(
-            '</ram:ApplicableHeaderTradeAgreement>',
-            '<ram:SpecifiedProcuringProject><ram:ID>P-1</ram:ID><ram:Name>Projekt</ram:Name></ram:SpecifiedProcuringProject></ram:ApplicableHeaderTradeAgreement>',
-            $xml
-        );
-
-        $augmented = $this->augmenter->augment($xml, $this->newDocuments());
+        // SpecifiedProcuringProject (BT-11) folgt laut Schema auf AdditionalReferencedDocument
+        $augmented = $this->augmenter->augment($this->invoiceXml('cii-plain'), $this->newDocuments());
 
         $this->assertSame([], (new CiiSchemaValidator)->validate($augmented));
         $this->assertSame(
